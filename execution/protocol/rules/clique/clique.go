@@ -1,23 +1,22 @@
 // Copyright 2017 The go-ethereum Authors
-// (original work)
-// Copyright 2024 The Erigon Authors
-// (modifications)
-// This file is part of Erigon.
+// This file is part of the go-ethereum library.
 //
-// Erigon is free software: you can redistribute it and/or modify
+// The go-ethereum library is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Lesser General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 //
-// Erigon is distributed in the hope that it will be useful,
+// The go-ethereum library is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 // GNU Lesser General Public License for more details.
 //
 // You should have received a copy of the GNU Lesser General Public License
-// along with Erigon. If not, see <http://www.gnu.org/licenses/>.
+// along with the go-ethereum library. If not, see <http://www.gnu.org/licenses/>.
 
-// Package clique implements the proof-of-authority rules engine.
+// Package clique implements the BKC proof-of-authority consensus engine.
+// Ported from erigon v1 (github.com/ledgerwatch/erigon) to v3 (github.com/erigontech/erigon).
+// Sync-only mode: sealing and signing are not supported.
 package clique
 
 import (
@@ -27,7 +26,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand"
+	"math/big"
+	"math/rand" //nolint:gosec
+	"sort"
 	"sync"
 	"time"
 
@@ -36,32 +37,38 @@ import (
 
 	"github.com/erigontech/erigon/common"
 	"github.com/erigontech/erigon/common/crypto"
-	"github.com/erigontech/erigon/common/dbg"
 	"github.com/erigontech/erigon/common/hexutil"
-	"github.com/erigontech/erigon/common/log/v3"
+	"github.com/erigontech/erigon/db/config3"
 	"github.com/erigontech/erigon/db/kv"
-	"github.com/erigontech/erigon/db/kv/dbutils"
-	"github.com/erigontech/erigon/db/services"
 	"github.com/erigontech/erigon/execution/chain"
-	chainspec "github.com/erigontech/erigon/execution/chain/spec"
+	"github.com/erigontech/erigon/execution/protocol"
 	"github.com/erigontech/erigon/execution/protocol/misc"
 	"github.com/erigontech/erigon/execution/protocol/rules"
+	"github.com/erigontech/erigon/execution/protocol/rules/clique/hardfork"
+	"github.com/erigontech/erigon/execution/protocol/rules/clique/hardfork/basel"
+	"github.com/erigontech/erigon/execution/protocol/rules/clique/hardfork/lausanne"
 	"github.com/erigontech/erigon/execution/rlp"
 	"github.com/erigontech/erigon/execution/state"
 	"github.com/erigontech/erigon/execution/tracing"
 	"github.com/erigontech/erigon/execution/types"
 	"github.com/erigontech/erigon/execution/types/accounts"
+	"github.com/erigontech/erigon/execution/vm"
 	"github.com/erigontech/erigon/execution/vm/evmtypes"
 	"github.com/erigontech/erigon/rpc"
+
+	log "github.com/erigontech/erigon/common/log/v3"
 )
 
 const (
-	epochLength          = uint64(30000)          // Default number of blocks after which to checkpoint and reset the pending votes
+	checkpointInterval   = 1024                   // Number of blocks after which to save the vote snapshot to the database
+	epochLength          = uint64(30000)          // Default number of blocks after which to checkpoint and reset pending votes
 	ExtraVanity          = 32                     // Fixed number of extra-data prefix bytes reserved for signer vanity
 	ExtraSeal            = crypto.SignatureLength // Fixed number of extra-data suffix bytes reserved for signer seal
 	warmupCacheSnapshots = 20
 
-	wiggleTime = 500 * time.Millisecond // Random delay (per signer) to allow concurrent signers
+	validatorBytesLength = 40 // Validator has 20 bytes for an address and 20 for a power
+	contractBytesLength  = 60 // Bytes length of 3 PoS contracts (20 each)
+	totalPosContracts    = 3  // Number of PoS contracts checked when retrieving from the validator set contract
 )
 
 // Clique proof-of-authority protocol constants.
@@ -69,163 +76,108 @@ var (
 	NonceAuthVote = hexutil.MustDecode("0xffffffffffffffff") // Magic nonce number to vote on adding a new signer
 	nonceDropVote = hexutil.MustDecode("0x0000000000000000") // Magic nonce number to vote on removing a signer.
 
-	DiffInTurn = uint64(2) // Block difficulty for in-turn signatures
-	diffNoTurn = uint64(1) // Block difficulty for out-of-turn signatures
+	uncleHash = types.CalcUncleHash(nil) // Always Keccak256(RLP([])) as uncles are meaningless outside of PoW.
+
+	diffInTurn = *uint256.NewInt(2) // Block difficulty for in-turn signatures
+	diffNoTurn = *uint256.NewInt(1) // Block difficulty for out-of-turn signatures
 )
 
-// Various error messages to mark blocks invalid. These should be private to
-// prevent engine specific errors from being referenced in the remainder of the
-// codebase, inherently breaking if the engine is swapped out. Please put common
-// error types into the consensus package.
+// Various error messages to mark blocks invalid.
 var (
-	// errUnknownBlock is returned when the list of signers is requested for a block
-	// that is not part of the local blockchain.
-	errUnknownBlock = errors.New("unknown block")
-
-	// errInvalidCheckpointBeneficiary is returned if a checkpoint/epoch transition
-	// block has a beneficiary set to non-zeroes.
+	errUnknownBlock                 = errors.New("unknown block")
 	errInvalidCheckpointBeneficiary = errors.New("beneficiary in checkpoint block non-zero")
-
-	// errInvalidVote is returned if a nonce value is something else that the two
-	// allowed constants of 0x00..0 or 0xff..f.
-	errInvalidVote = errors.New("vote nonce not 0x00..0 or 0xff..f")
-
-	// errInvalidCheckpointVote is returned if a checkpoint/epoch transition block
-	// has a vote nonce set to non-zeroes.
-	errInvalidCheckpointVote = errors.New("vote nonce in checkpoint block non-zero")
-
-	// errMissingVanity is returned if a block's extra-data section is shorter than
-	// 32 bytes, which is required to store the signer vanity.
-	errMissingVanity = errors.New("extra-data 32 byte vanity prefix missing")
-
-	// errMissingSignature is returned if a block's extra-data section doesn't seem
-	// to contain a 65 byte secp256k1 signature.
-	errMissingSignature = errors.New("extra-data 65 byte signature suffix missing")
-
-	// errExtraSigners is returned if non-checkpoint block contain signer data in
-	// their extra-data fields.
-	errExtraSigners = errors.New("non-checkpoint block contains extra signer list")
-
-	// errInvalidCheckpointSigners is returned if a checkpoint block contains an
-	// invalid list of signers (i.e. non divisible by 20 bytes).
-	errInvalidCheckpointSigners = errors.New("invalid signer list on checkpoint block")
-
-	// errMismatchingCheckpointSigners is returned if a checkpoint block contains a
-	// list of signers different than the one the local node calculated.
+	errInvalidVote                  = errors.New("vote nonce not 0x00..0 or 0xff..f")
+	errInvalidCheckpointVote        = errors.New("vote nonce in checkpoint block non-zero")
+	errMissingVanity                = errors.New("extra-data 32 byte vanity prefix missing")
+	errMissingSignature             = errors.New("extra-data 65 byte signature suffix missing")
+	errExtraSigners                 = errors.New("non-checkpoint block contains extra signer list")
+	errInvalidCheckpointSigners     = errors.New("invalid signer list on checkpoint block")
 	errMismatchingCheckpointSigners = errors.New("mismatching signer list on checkpoint block")
-
-	// errInvalidMixDigest is returned if a block's mix digest is non-zero.
-	errInvalidMixDigest = errors.New("non-zero mix digest")
-
-	// errInvalidUncleHash is returned if a block contains an non-empty uncle list.
-	errInvalidUncleHash = errors.New("non empty uncle hash")
-
-	// errInvalidDifficulty is returned if the difficulty of a block neither 1 or 2.
-	errInvalidDifficulty = errors.New("invalid difficulty")
-
-	// errWrongDifficulty is returned if the difficulty of a block doesn't match the
-	// turn of the signer.
-	errWrongDifficulty = errors.New("wrong difficulty")
-
-	// errInvalidTimestamp is returned if the timestamp of a block is lower than
-	// the previous block's timestamp + the minimum block period.
-	errInvalidTimestamp = errors.New("invalid timestamp")
-
-	// errInvalidVotingChain is returned if an authorization list is attempted to
-	// be modified via out-of-range or non-contiguous headers.
-	errInvalidVotingChain = errors.New("invalid voting chain")
-
-	// ErrUnauthorizedSigner is returned if a header is signed by a non-authorized entity.
-	ErrUnauthorizedSigner = errors.New("unauthorized signer")
-
-	// ErrRecentlySigned is returned if a header is signed by an authorized entity
-	// that already signed a header recently, thus is temporarily not allowed to.
-	ErrRecentlySigned = errors.New("recently signed")
+	errMismatchingSpanValidators    = errors.New("mismatching validator list on span block")
+	errInvalidMixDigest             = errors.New("non-zero mix digest")
+	errInvalidUncleHash             = errors.New("non empty uncle hash")
+	errInvalidDifficulty            = errors.New("invalid difficulty")
+	errWrongDifficulty              = errors.New("wrong difficulty")
+	errInvalidTimestamp             = errors.New("invalid timestamp")
+	errInvalidVotingChain           = errors.New("invalid voting chain")
+	ErrUnauthorizedSigner           = errors.New("unauthorized signer")
+	ErrRecentlySigned               = errors.New("recently signed")
+	errGetSnapshotFailed            = errors.New("fail to get the snapshot")
 )
-
-// SignerFn hashes and signs the data to be signed by a backing account.
-type SignerFn func(signer common.Address, mimeType string, message []byte) ([]byte, error)
 
 // ecrecover extracts the Ethereum account address from a signed header.
-func ecrecover(header *types.Header, sigcache *lru.ARCCache[common.Hash, accounts.Address]) (accounts.Address, error) {
-	// If the signature's already cached, return that
+func ecrecover(header *types.Header, sigcache *lru.ARCCache[common.Hash, common.Address]) (common.Address, error) {
 	hash := header.Hash()
-
-	// hitrate while straight-forward sync is from 0.5 to 0.65
 	if address, known := sigcache.Peek(hash); known {
 		return address, nil
 	}
-
-	// Retrieve the signature from the header extra-data
 	if len(header.Extra) < ExtraSeal {
-		return accounts.NilAddress, errMissingSignature
+		return common.Address{}, errMissingSignature
 	}
 	signature := header.Extra[len(header.Extra)-ExtraSeal:]
 
-	// Recover the public key and the Ethereum address
-	pubkey, err := crypto.Ecrecover(SealHash(header).Bytes(), signature)
+	sealHash := SealHash(header)
+	pubkey, err := crypto.Ecrecover(sealHash.Bytes(), signature)
 	if err != nil {
-		return accounts.NilAddress, err
+		return common.Address{}, err
 	}
-
-	signer := accounts.InternAddress(common.BytesToAddress(crypto.Keccak256(pubkey[1:])[12:]))
+	var signer common.Address
+	copy(signer[:], crypto.Keccak256(pubkey[1:])[12:])
 	sigcache.Add(hash, signer)
 	return signer, nil
 }
 
-// Clique is the proof-of-authority rules engine proposed to support the
-// Ethereum testnet following the Ropsten attacks.
+// Clique is the BKC proof-of-authority consensus engine (sync-only mode).
 type Clique struct {
-	ChainConfig    *chain.Config
-	config         *chain.CliqueConfig                // Rules engine configuration parameters
-	snapshotConfig *chainspec.ConsensusSnapshotConfig // Rules engine configuration parameters
-	DB             kv.RwDB                            // Database to store and retrieve snapshot checkpoints
+	ChainConfig *chain.Config
+	config      *chain.CliqueConfig // Consensus engine configuration parameters
+	DB          kv.RwDB             // Database to store and retrieve snapshot checkpoints
 
-	signatures *lru.ARCCache[common.Hash, accounts.Address] // Signatures of recent blocks to speed up mining
-	recents    *lru.ARCCache[common.Hash, *Snapshot]        // Snapshots for recent block to speed up reorgs
+	signatures *lru.ARCCache[common.Hash, common.Address] // Signatures of recent blocks to speed up sync
+	recents    *lru.ARCCache[common.Hash, *Snapshot]      // Snapshots for recent blocks to speed up reorgs
 
-	proposals map[common.Address]bool // Current list of proposals we are pushing
+	lock            sync.RWMutex
+	exitCh          chan struct{}
+	logger          log.Logger
+	currentCoinbase common.Address // coinbase of the block currently being executed
 
-	signer common.Address // Ethereum address of the signing key
-	signFn SignerFn       // Signer function to authorize hashes with
-	lock   sync.RWMutex   // Protects the signer and proposals fields
+	// Mining fields — nil when running in sync-only mode.
+	val      common.Address // validator address for block sealing
+	signFn   SignerFn       // header signing callback
+	signTxFn SignerTxFn     // transaction signing callback
 
-	// The fields below are for testing only
+	// Basel hardfork: cached result from Initialize so FinalizeAndAssemble can call initialSuperNode.
+	baselValidatorId   uint64
+	baselSuperNodeAddr common.Address
+
 	FakeDiff bool // Skip difficulty verifications
-
-	exitCh chan struct{}
-	logger log.Logger
 }
 
-// New creates a Clique proof-of-authority rules engine with the initial
-// signers set to the ones provided by the user.
-func New(cfg *chain.Config, snapshotConfig *chainspec.ConsensusSnapshotConfig, cliqueDB kv.RwDB, logger log.Logger) *Clique {
+// New creates a Clique proof-of-authority consensus engine.
+func New(cfg *chain.Config, cliqueDB kv.RwDB, logger log.Logger) *Clique {
 	config := cfg.Clique
 
-	// Set any missing consensus parameters to their defaults
 	conf := *config
 	if conf.Epoch == 0 {
 		conf.Epoch = epochLength
 	}
-	// Allocate the snapshot caches and create the engine
-	recents, _ := lru.NewARC[common.Hash, *Snapshot](snapshotConfig.InmemorySnapshots)
-	signatures, _ := lru.NewARC[common.Hash, accounts.Address](snapshotConfig.InmemorySignatures)
+
+	recents, _ := lru.NewARC[common.Hash, *Snapshot](128)
+	signatures, _ := lru.NewARC[common.Hash, common.Address](4096)
 
 	exitCh := make(chan struct{})
 
 	c := &Clique{
-		ChainConfig:    cfg,
-		config:         &conf,
-		snapshotConfig: snapshotConfig,
-		DB:             cliqueDB,
-		recents:        recents,
-		signatures:     signatures,
-		proposals:      make(map[common.Address]bool),
-		exitCh:         exitCh,
-		logger:         logger,
+		ChainConfig: cfg,
+		config:      &conf,
+		DB:          cliqueDB,
+		recents:     recents,
+		signatures:  signatures,
+		exitCh:      exitCh,
+		logger:      logger,
 	}
 
-	// warm the cache
+	// Warm the cache
 	snapNum, err := lastSnapshot(cliqueDB, logger)
 	if err != nil {
 		if !errors.Is(err, ErrNotFound) {
@@ -236,44 +188,75 @@ func New(cfg *chain.Config, snapshotConfig *chainspec.ConsensusSnapshotConfig, c
 		if err != nil {
 			logger.Error("on Clique init", "err", err)
 		}
-
 		for _, sn := range snaps {
-			c.recentsAdd(sn.Number, sn.Hash, sn)
+			c.recents.Add(sn.Hash, sn.copy())
 		}
 	}
 
 	return c
 }
 
-// Type returns underlying rules engine
+// Type returns underlying consensus engine name.
 func (c *Clique) Type() chain.RulesName {
 	return chain.CliqueRules
 }
 
-// Author implements rules.Engine, returning the Ethereum address recovered
+// Author implements rules.EngineReader, returning the Ethereum address recovered
 // from the signature in the header's extra-data section.
-// This is thread-safe (only access the header, as well as signatures, which
-// are lru.ARCCache, which is thread-safe)
 func (c *Clique) Author(header *types.Header) (accounts.Address, error) {
-	return ecrecover(header, c.signatures)
+	addr, err := ecrecover(header, c.signatures)
+	if err != nil {
+		return accounts.NilAddress, err
+	}
+	return accounts.InternAddress(addr), nil
+}
+
+// TxDependencies implements rules.EngineReader (no dependencies for Clique).
+func (c *Clique) TxDependencies(header *types.Header) [][]int {
+	return nil
+}
+
+// IsServiceTransaction implements rules.EngineReader.
+// BKC system transactions (initialSuperNode, commitSpan, distributeIncoming) are sent
+// from the block coinbase with gas=MaxUint64/2 and gasPrice=0. Mark them free so they
+// bypass the block gas limit check.
+func (c *Clique) IsServiceTransaction(sender accounts.Address, syscall rules.SystemCall) bool {
+	if c.ChainConfig.ChaophrayaBlock != nil {
+		c.lock.RLock()
+		coinbase := c.currentCoinbase
+		c.lock.RUnlock()
+		return sender == accounts.InternAddress(coinbase)
+	}
+	return false
+}
+
+// CalculateRewards implements rules.EngineReader. Clique has no block rewards.
+func (c *Clique) CalculateRewards(config *chain.Config, header *types.Header, uncles []*types.Header, syscall rules.SystemCall) ([]rules.Reward, error) {
+	return []rules.Reward{}, nil
+}
+
+// GetTransferFunc implements rules.EngineReader.
+func (c *Clique) GetTransferFunc() evmtypes.TransferFunc {
+	return misc.Transfer
+}
+
+// GetPostApplyMessageFunc implements rules.EngineReader.
+func (c *Clique) GetPostApplyMessageFunc() evmtypes.PostApplyMessageFunc {
+	return nil
+}
+
+// Close implements rules.EngineReader.
+func (c *Clique) Close() error {
+	common.SafeClose(c.exitCh)
+	return nil
 }
 
 // VerifyHeader checks whether a header conforms to the consensus rules.
-func (c *Clique) VerifyHeader(chain rules.ChainHeaderReader, header *types.Header, _ bool) error {
+func (c *Clique) VerifyHeader(chain rules.ChainHeaderReader, header *types.Header, seal bool) error {
 	return c.verifyHeader(chain, header, nil)
 }
 
-type VerifyHeaderResponse struct {
-	Results chan error
-	Cancel  func()
-}
-
-func (c *Clique) recentsAdd(num uint64, hash common.Hash, s *Snapshot) {
-	c.recents.Add(hash, s.copy())
-}
-
-// VerifyUncles implements rules.Engine, always returning an error for any
-// uncles as this consensus mechanism doesn't permit uncles.
+// VerifyUncles implements rules.EngineWriter. Clique does not allow uncles.
 func (c *Clique) VerifyUncles(chain rules.ChainReader, header *types.Header, uncles []*types.Header) error {
 	if len(uncles) > 0 {
 		return errors.New("uncles not allowed")
@@ -281,223 +264,317 @@ func (c *Clique) VerifyUncles(chain rules.ChainReader, header *types.Header, unc
 	return nil
 }
 
-// VerifySeal implements rules.Engine, checking whether the signature contained
-// in the header satisfies the consensus protocol requirements.
-func (c *Clique) VerifySeal(chain rules.ChainHeaderReader, header *types.Header) error {
-
-	snap, err := c.Snapshot(chain, header.Number.Uint64(), header.Hash(), nil)
-	if err != nil {
-		return err
-	}
-	return c.verifySeal(chain, header, snap)
-}
-
-// Prepare implements rules.Engine, preparing all the consensus fields of the
-// header for running the transactions on top.
-func (c *Clique) Prepare(chain rules.ChainHeaderReader, header *types.Header, state *state.IntraBlockState) error {
-
-	// If the block isn't a checkpoint, cast a random vote (good enough for now)
-	header.Coinbase = common.Address{}
-	header.Nonce = types.BlockNonce{}
-
+// Prepare implements rules.EngineWriter. Sets up the consensus fields of the header.
+func (c *Clique) Prepare(chain rules.ChainHeaderReader, header *types.Header, ibs *state.IntraBlockState) error {
 	number := header.Number.Uint64()
-	// Assemble the voting snapshot to check which votes make sense
+
+	// Post-Chaophraya: coinbase = validator address; pre-Chaophraya: clear coinbase for votes.
+	if c.ChainConfig.IsChaophraya(number) {
+		c.lock.RLock()
+		header.Coinbase = c.val
+		c.lock.RUnlock()
+	} else if !c.ChainConfig.IsErawan(number) {
+		header.Coinbase = common.Address{}
+	}
+	header.Nonce = types.BlockNonce{}
+	if !c.ChainConfig.IsErawan(number) {
+		header.MixDigest = common.Hash{}
+	}
+
 	snap, err := c.Snapshot(chain, number-1, header.ParentHash, nil)
 	if err != nil {
 		return err
 	}
+
 	c.lock.RLock()
-	if number%c.config.Epoch != 0 {
-		// Gather all the proposals that make sense voting on
-		addresses := make([]common.Address, 0, len(c.proposals))
-		for address, authorize := range c.proposals {
-			if snap.validVote(accounts.InternAddress(address), authorize) {
-				addresses = append(addresses, address)
-			}
-		}
-		// If there's pending proposals, cast a vote on them
-		if len(addresses) > 0 {
-			header.Coinbase = addresses[rand.Intn(len(addresses))] // nolint: gosec
-			if c.proposals[header.Coinbase] {
-				copy(header.Nonce[:], NonceAuthVote)
-			} else {
-				copy(header.Nonce[:], nonceDropVote)
-			}
-		}
-	}
-
-	// Copy signer protected by mutex to avoid race condition
-	signer := c.signer
+	signer := c.val
 	c.lock.RUnlock()
+	header.Difficulty = calcMiningDifficulty(snap, number, signer)
 
-	// Set the correct difficulty
-	header.Difficulty.SetUint64(calcDifficulty(snap, signer))
-
-	// Ensure the extra data has all its components
+	// Build extra data: vanity prefix.
 	if len(header.Extra) < ExtraVanity {
-		header.Extra = append(header.Extra, bytes.Repeat([]byte{0x00}, ExtraVanity-len(header.Extra))...) //nolint: gocritic
+		header.Extra = append(header.Extra, make([]byte, ExtraVanity-len(header.Extra))...)
 	}
 	header.Extra = header.Extra[:ExtraVanity]
 
-	if number%c.config.Epoch == 0 {
-		for _, signer := range snap.GetSigners() {
-			header.Extra = append(header.Extra, signer[:]...)
+	makeSyscall := func() rules.SystemCall {
+		return func(contract accounts.Address, data []byte) ([]byte, error) {
+			parent := chain.GetHeader(header.ParentHash, number-1)
+			if parent == nil {
+				return nil, errors.New("prepare syscall: unknown parent")
+			}
+			return protocol.SysCallContract(contract, data, c.ChainConfig, ibs, parent, c, true, vm.Config{})
 		}
 	}
+
+	// Embed validator list at span boundaries.
+	if isNextBlockPoS(c.ChainConfig, number) && needToUpdateValidatorList(c.ChainConfig, number) {
+		syscall := makeSyscall()
+		validators, sc, err := c.getValidatorsAndContractsView(syscall, accounts.InternAddress(c.ChainConfig.Clique.ValidatorContract), number+1)
+		if err != nil {
+			return fmt.Errorf("Prepare: getValidators: %w", err)
+		}
+		for _, v := range validators {
+			header.Extra = append(header.Extra, v.HeaderBytes()...)
+		}
+		if c.ChainConfig.IsBasel(number) {
+			header.Extra = append(header.Extra, sc.StakeManager.Bytes()...)
+			header.Extra = append(header.Extra, sc.SlashManager.Bytes()...)
+			header.Extra = append(header.Extra, sc.SuperNode.Bytes()...)
+		} else {
+			header.Extra = append(header.Extra, sc.StakeManager.Bytes()...)
+			header.Extra = append(header.Extra, sc.SlashManager.Bytes()...)
+			header.Extra = append(header.Extra, sc.OfficialNode.Bytes()...)
+		}
+	} else if isOnEpochStart(c.ChainConfig, number) && !c.ChainConfig.IsChaophraya(number) {
+		// Pre-Chaophraya epoch boundary: embed sorted signer list.
+		signerList := make([]common.Address, 0, len(snap.Signers))
+		for s := range snap.Signers {
+			signerList = append(signerList, s)
+		}
+		sort.Sort(SignersAscending(signerList))
+		for _, s := range signerList {
+			header.Extra = append(header.Extra, s[:]...)
+		}
+	}
+
+	// Basel+1: embed new contract addresses.
+	if c.ChainConfig.BaselBlock != nil && c.ChainConfig.BaselBlock.Block != nil &&
+		number == *c.ChainConfig.BaselBlock.Block+1 {
+		syscall := makeSyscall()
+		_, sc, err := c.getValidatorsAndContractsView(syscall, accounts.InternAddress(c.ChainConfig.Clique.ValidatorContract), number+1)
+		if err == nil && sc != nil {
+			header.Extra = append(header.Extra, sc.StakeManager.Bytes()...)
+			header.Extra = append(header.Extra, sc.SlashManager.Bytes()...)
+			header.Extra = append(header.Extra, sc.SuperNode.Bytes()...)
+		}
+	}
+
 	header.Extra = append(header.Extra, make([]byte, ExtraSeal)...)
 
-	// Mix digest is reserved for now, set to empty
-	header.MixDigest = common.Hash{}
-
-	// Ensure the timestamp has the correct delay
+	// Set timestamp.
 	parent := chain.GetHeader(header.ParentHash, number-1)
 	if parent == nil {
-		return rules.ErrUnknownAncestor
+		return errors.New("prepare: unknown parent")
 	}
-	header.Time = parent.Time + c.config.Period
+	header.Time = parent.Time + c.ChainConfig.CliqueBlockPeriod(number)
+
+	// Add 2s delay if the previous block was a not-in-turn supernode block that wasn't slashed yet.
+	if c.ChainConfig.IsBasel(number) && !isSpanFirstBlock(c.ChainConfig, number) &&
+		parent.Coinbase == snap.SystemContracts.SuperNode && isNoturnDifficulty(parent.Difficulty) {
+		syscall := makeSyscall()
+		prevInturnSigner := snap.getInturnSigner(number - 1)
+		if currentSpan, err := getCurrentSpanView(syscall, accounts.InternAddress(snap.SystemContracts.SlashManager)); err == nil {
+			if slashed, err := isSlashedView(syscall, accounts.InternAddress(snap.SystemContracts.SlashManager), prevInturnSigner, currentSpan); err == nil && !slashed {
+				header.Time += 2
+			}
+		}
+	}
 
 	now := uint64(time.Now().Unix())
 	if header.Time < now {
 		header.Time = now
 	}
 
+	// Post-Shanghai: set WithdrawalsHash to non-nil for format compatibility.
+	if c.ChainConfig.IsShanghai(header.Time) {
+		empty := common.Hash{}
+		header.WithdrawalsHash = &empty
+	}
 	return nil
 }
 
+// Initialize implements rules.EngineWriter. Applies hardforks at the appropriate block numbers.
 func (c *Clique) Initialize(config *chain.Config, chain rules.ChainHeaderReader, header *types.Header,
-	state *state.IntraBlockState, syscall rules.SysCallCustom, logger log.Logger, tracer *tracing.Hooks) error {
+	st *state.IntraBlockState, syscall rules.SysCallCustom, logger log.Logger, tracer *tracing.Hooks) error {
+
+	// Track coinbase so IsServiceTransaction can recognise system txns in this block.
+	c.lock.Lock()
+	c.currentCoinbase = header.Coinbase
+	c.lock.Unlock()
+
+	number := header.Number.Uint64()
+
+	// Lausanne hardfork: storage rewrite at exactly the fork block
+	if config.LausanneBlock != nil && config.IsLausanne(number) && number == *config.LausanneBlock {
+		if err := c.applyLausanneHardfork(chain, header, st, syscall); err != nil {
+			return fmt.Errorf("Lausanne hardfork: %w", err)
+		}
+	}
+
+	// Basel hardfork: storage rewrite at exactly the fork block
+	if config.BaselBlock != nil && config.BaselBlock.Block != nil &&
+		config.IsBasel(number) && number == *config.BaselBlock.Block {
+		validatorId, superNodeAddr, err := c.applyBaselHardfork(chain, header, st, syscall)
+		if err != nil {
+			return fmt.Errorf("Basel hardfork: %w", err)
+		}
+		c.lock.Lock()
+		c.baselValidatorId = validatorId
+		c.baselSuperNodeAddr = superNodeAddr
+		c.lock.Unlock()
+	}
+
 	return nil
 }
 
-func (c *Clique) CalculateRewards(config *chain.Config, header *types.Header, uncles []*types.Header, syscall rules.SystemCall,
-) ([]rules.Reward, error) {
-	return []rules.Reward{}, nil
-}
-
-// Finalize implements rules.Engine, ensuring no uncles are set, nor block
-// rewards given.
-func (c *Clique) Finalize(config *chain.Config, header *types.Header, state *state.IntraBlockState,
-	uncles []*types.Header, r types.Receipts, withdrawals []*types.Withdrawal,
+// Finalize implements rules.EngineWriter. Sync-only: just ensures UncleHash is correct.
+func (c *Clique) Finalize(config *chain.Config, header *types.Header, st *state.IntraBlockState,
+	uncles []*types.Header, receipts types.Receipts, withdrawals []*types.Withdrawal,
 	chain rules.ChainReader, syscall rules.SystemCall, skipReceiptsEval bool, logger log.Logger,
 ) (types.FlatRequests, error) {
+	header.UncleHash = types.CalcUncleHash(nil)
 	return nil, nil
 }
 
-// FinalizeAndAssemble implements rules.Engine, ensuring no uncles are set,
-// nor block rewards given, and returns the final block.
-func (c *Clique) FinalizeAndAssemble(chainConfig *chain.Config, header *types.Header, state *state.IntraBlockState,
-	txs types.Transactions, uncles []*types.Header, receipts types.Receipts, withdrawals []*types.Withdrawal, chain rules.ChainReader, syscall rules.SystemCall, call rules.Call, logger log.Logger,
+// FinalizeAndAssemble implements rules.EngineWriter. Injects system transactions when mining.
+func (c *Clique) FinalizeAndAssemble(config *chain.Config, header *types.Header, st *state.IntraBlockState,
+	txs types.Transactions, uncles []*types.Header, receipts types.Receipts, withdrawals []*types.Withdrawal,
+	chain rules.ChainReader, syscall rules.SystemCall, call rules.Call, logger log.Logger,
 ) (*types.Block, types.FlatRequests, error) {
-	// Assemble and return the final block for sealing
-	return types.NewBlockForAsembling(header, txs, nil, receipts, withdrawals), nil, nil
+	header.UncleHash = types.CalcUncleHash(nil)
+
+	c.lock.RLock()
+	isMining := c.signTxFn != nil
+	c.lock.RUnlock()
+
+	if !isMining || !c.ChainConfig.IsChaophraya(header.Number.Uint64()) {
+		return types.NewBlock(header, txs, nil, receipts, withdrawals), nil, nil
+	}
+
+	number := header.Number.Uint64()
+	snap, err := c.Snapshot(chain, number-1, header.ParentHash, nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("FinalizeAndAssemble snapshot: %w", err)
+	}
+
+	// Seed gasUsed from the user txn totals so system receipt CumulativeGasUsed continues correctly.
+	gasUsed := &protocol.GasUsed{
+		Receipt:      header.GasUsed,
+		BlockRegular: header.GasUsed,
+	}
+
+	if c.ChainConfig.IsBasel(number) && number == *c.ChainConfig.BaselBlock.Block {
+		c.lock.RLock()
+		validatorId := c.baselValidatorId
+		superNodeAddress := c.baselSuperNodeAddr
+		c.lock.RUnlock()
+		if err := c.initialSuperNodeTx(validatorId, superNodeAddress, st, header, snap, &txs, &receipts, gasUsed, chain); err != nil {
+			return nil, nil, fmt.Errorf("FinalizeAndAssemble: initialSuperNode: %w", err)
+		}
+	}
+
+	if isSpanCommitmentBlock(c.ChainConfig, number) {
+		if err := c.commitSpanTx(st, header, snap, syscall, &txs, &receipts, gasUsed, chain); err != nil {
+			return nil, nil, fmt.Errorf("FinalizeAndAssemble: commitSpan: %w", err)
+		}
+	}
+
+	if isNoturnDifficulty(header.Difficulty) &&
+		(header.Coinbase == snap.SystemContracts.OfficialNode || header.Coinbase == snap.SystemContracts.SuperNode) {
+		inturnSigner := snap.getInturnSigner(number)
+		if err := c.slashTx(inturnSigner, st, header, snap, syscall, &txs, &receipts, gasUsed, chain); err != nil {
+			return nil, nil, fmt.Errorf("FinalizeAndAssemble: slash: %w", err)
+		}
+	}
+
+	if err := c.distributeIncomingTx(st, header, snap, &txs, &receipts, gasUsed, chain); err != nil {
+		return nil, nil, fmt.Errorf("FinalizeAndAssemble: distributeIncoming: %w", err)
+	}
+
+	protocol.SetGasUsed(header, gasUsed)
+
+	return types.NewBlock(header, txs, nil, receipts, withdrawals), nil, nil
 }
 
-// Authorize injects a private key into the rules engine to mint new blocks with.
-func (c *Clique) Authorize(signer common.Address, signFn SignerFn) {
-	c.lock.Lock()
-	defer c.lock.Unlock()
-
-	c.signer = signer
-	c.signFn = signFn
-}
-
-// Seal implements rules.Engine, attempting to create a sealed block using
-// the local signing credentials.
-func (c *Clique) Seal(chain rules.ChainHeaderReader, blockWithReceipts *types.BlockWithReceipts, results chan<- *types.BlockWithReceipts, stop <-chan struct{}) error {
-	block := blockWithReceipts.Block
-	receipts := blockWithReceipts.Receipts
-	header := block.Header()
-
-	// Sealing the genesis block is not supported
+// Seal implements rules.EngineWriter. Signs and emits the sealed block with correct timing.
+func (c *Clique) Seal(chain rules.ChainHeaderReader, bwr *types.BlockWithReceipts, results chan<- *types.BlockWithReceipts, stop <-chan struct{}) error {
+	header := bwr.Block.Header()
 	number := header.Number.Uint64()
 	if number == 0 {
 		return errUnknownBlock
 	}
-	// For 0-period chains, refuse to seal empty blocks (no reward but would spin sealing)
-	if c.config.Period == 0 && len(block.Transactions()) == 0 {
-		c.logger.Info("Sealing paused, waiting for transactions")
-		results <- nil
 
-		return nil
-	}
-	// Don't hold the signer fields for the entire sealing procedure
 	c.lock.RLock()
-	signer, signFn := accounts.InternAddress(c.signer), c.signFn
+	signer, signFn := c.val, c.signFn
 	c.lock.RUnlock()
+	if signFn == nil {
+		return errors.New("clique: signer not authorized")
+	}
 
-	// Bail out if we're unauthorized to sign a block
 	snap, err := c.Snapshot(chain, number-1, header.ParentHash, nil)
 	if err != nil {
 		return err
 	}
-	if _, authorized := snap.Signers[signer]; !authorized {
-		return fmt.Errorf("Clique.Seal: %w", ErrUnauthorizedSigner)
-	}
-	// If we're amongst the recent signers, wait for the next block
-	for seen, recent := range snap.Recents {
-		if recent == signer {
-			// Signer is among RecentsRLP, only wait if the current block doesn't shift it out
-			if limit := uint64(len(snap.Signers)/2 + 1); number < limit || seen > number-limit {
-				c.logger.Info("Signed recently, must wait for others")
-				return nil
+
+	if c.ChainConfig.IsChaophraya(number) {
+		if _, authorized := snap.Signers[signer]; !authorized &&
+			signer != snap.SystemContracts.OfficialNode && signer != snap.SystemContracts.SuperNode {
+			return ErrUnauthorizedSigner
+		}
+	} else {
+		if _, authorized := snap.Signers[signer]; !authorized {
+			return ErrUnauthorizedSigner
+		}
+		for seen, recent := range snap.Recents {
+			if recent == signer {
+				if limit := uint64(len(snap.Signers)/2 + 1); number < limit || seen > number-limit {
+					return nil
+				}
 			}
 		}
 	}
-	// Sweet, the protocol permits us to sign the block, wait for our time
-	delay := time.Unix(int64(header.Time), 0).Sub(time.Now()) //nolint:staticcheck
-	if header.Difficulty.CmpUint64(diffNoTurn) == 0 {
-		// It's not our turn explicitly to sign, delay it a bit
-		wiggle := time.Duration(len(snap.Signers)/2+1) * wiggleTime
-		delay += time.Duration(rand.Int63n(int64(wiggle))) // nolint: gosec
 
-		c.logger.Trace("Out-of-turn signing requested", "wiggle", common.PrettyDuration(wiggle))
+	delay := time.Until(time.Unix(int64(header.Time), 0))
+	slashed := false
+
+	if c.ChainConfig.IsChaophraya(number) {
+		if isNoturnDifficulty(header.Difficulty) {
+			delay += time.Duration(rand.Int63n(int64(wiggleTime))) //nolint:gosec
+		}
+
+		_ = snap.getInturnSigner(number)
+	} else {
+		if isNoturnDifficulty(header.Difficulty) {
+			wiggle := time.Duration(len(snap.Signers)/2+1) * wiggleTime
+			delay += time.Duration(rand.Int63n(int64(wiggle))) //nolint:gosec
+		}
 	}
-	// Sign all the things!
-	sighash, err := signFn(signer.Value(), accounts.MimetypeClique, CliqueRLP(header))
+
+	sighash, err := signFn(signer, mimetypeClique, SealHash(header).Bytes())
 	if err != nil {
 		return err
 	}
 	copy(header.Extra[len(header.Extra)-ExtraSeal:], sighash)
-	// Wait until sealing is terminated or delay timeout.
-	c.logger.Trace("Waiting for slot to sign and propagate", "delay", common.PrettyDuration(delay))
+
 	go func() {
-		defer dbg.LogPanic()
 		select {
 		case <-stop:
 			return
 		case <-time.After(delay):
 		}
-
+		if c.ChainConfig.IsChaophraya(number) && (!isInturnDifficulty(header.Difficulty) || slashed) {
+			waitTime := 2 * time.Second
+			if slashed {
+				waitTime = 0
+			}
+			select {
+			case <-stop:
+				return
+			case <-time.After(waitTime):
+				if signer != snap.SystemContracts.OfficialNode && signer != snap.SystemContracts.SuperNode {
+					<-stop
+					return
+				}
+			}
+		}
 		select {
-		case results <- &types.BlockWithReceipts{Block: block.WithSeal(header), Receipts: receipts}:
+		case results <- &types.BlockWithReceipts{Block: bwr.Block.WithSeal(header), Receipts: bwr.Receipts}:
 		default:
-			c.logger.Warn("Sealing result is not read by miner", "sealhash", SealHash(header))
+			c.logger.Warn("Sealing result not read by miner", "sealhash", SealHash(header))
 		}
 	}()
-
 	return nil
-}
-
-// CalcDifficulty is the difficulty adjustment algorithm. It returns the difficulty
-// that a new block should have:
-// * DIFF_NOTURN(2) if BLOCK_NUMBER % SIGNER_COUNT != SIGNER_INDEX
-// * DIFF_INTURN(1) if BLOCK_NUMBER % SIGNER_COUNT == SIGNER_INDEX
-func (c *Clique) CalcDifficulty(chain rules.ChainHeaderReader, _, _ uint64, _ uint256.Int, parentNumber uint64, parentHash, _ common.Hash, _ uint64) uint256.Int {
-	snap, err := c.Snapshot(chain, parentNumber, parentHash, nil)
-	if err != nil {
-		return uint256.Int{}
-	}
-	c.lock.RLock()
-	signer := c.signer
-	c.lock.RUnlock()
-	return *uint256.NewInt(calcDifficulty(snap, signer))
-}
-
-func calcDifficulty(snap *Snapshot, signer common.Address) uint64 {
-	if snap.inturn(snap.Number+1, signer) {
-		return DiffInTurn
-	}
-	return diffNoTurn
 }
 
 // SealHash returns the hash of a block prior to it being sealed.
@@ -505,65 +582,317 @@ func (c *Clique) SealHash(header *types.Header) common.Hash {
 	return SealHash(header)
 }
 
-func (c *Clique) IsServiceTransaction(sender accounts.Address, syscall rules.SystemCall) bool {
-	return false
+// CalcDifficulty returns the in-turn or out-of-turn difficulty based on the snapshot.
+func (c *Clique) CalcDifficulty(chain rules.ChainHeaderReader, blockTime, parentTime uint64, parentDifficulty uint256.Int, parentNumber uint64, parentHash, parentUncleHash common.Hash, parentAuRaStep uint64) uint256.Int {
+	c.lock.RLock()
+	signer := c.val
+	c.lock.RUnlock()
+	if signer == (common.Address{}) {
+		return diffNoTurn
+	}
+	snap, err := c.Snapshot(chain, parentNumber, parentHash, nil)
+	if err != nil {
+		return diffNoTurn
+	}
+	return calcMiningDifficulty(snap, parentNumber+1, signer)
 }
 
-// Close implements rules.Engine. It's a noop for clique as there are no background threads.
-func (c *Clique) Close() error {
-	c.DB.Close()
-	common.SafeClose(c.exitCh)
-	return nil
-}
-
-// APIs implements rules.Engine, returning the user facing RPC API to allow
-// controlling the signer voting.
+// APIs implements rules.EngineWriter.
 func (c *Clique) APIs(chain rules.ChainHeaderReader) []rpc.API {
-	return []rpc.API{
-		//{
-		//Namespace: "clique",
-		//Version:   "1.0",
-		//Service:   &API{chain: chain, clique: c},
-		//Public:    false,
-		//}
-	}
+	return []rpc.API{}
 }
 
-func (c *Clique) TxDependencies(h *types.Header) [][]int {
+// Snapshot retrieves the authorization snapshot at a given point in time.
+func (c *Clique) Snapshot(chain rules.ChainHeaderReader, number uint64, hash common.Hash, parents []*types.Header) (*Snapshot, error) {
+	var (
+		headers []*types.Header
+		snap    *Snapshot
+	)
+	for snap == nil { //nolint:govet
+		if s, ok := c.recents.Get(hash); ok {
+			snap = s
+			break
+		}
+		if number%checkpointInterval == 0 {
+			if s, err := loadSnapshot(c.ChainConfig, c.DB, number, hash); err == nil {
+				c.logger.Trace("Loaded voting snapshot from disk", "number", number, "hash", hash)
+				snap = s
+				break
+			}
+		}
+		if number == 0 || (isOnEpochStart(c.ChainConfig, number) && (len(headers) > config3.FullImmutabilityThreshold || chain.GetHeaderByNumber(number-1) == nil)) {
+			checkpoint := chain.GetHeaderByNumber(number)
+			if checkpoint != nil {
+				hash := checkpoint.Hash()
+				signers := make([]common.Address, (len(checkpoint.Extra)-ExtraVanity-ExtraSeal)/20)
+				for i := 0; i < len(signers); i++ {
+					copy(signers[i][:], checkpoint.Extra[ExtraVanity+i*20:])
+				}
+				snap = newSnapshot(c.ChainConfig, number, hash, signers)
+				if err := snap.store(c.DB); err != nil {
+					return nil, err
+				}
+				c.logger.Info("[Clique] Stored checkpoint snapshot to disk", "number", number, "hash", hash)
+				break
+			}
+		}
+		var header *types.Header
+		if len(parents) > 0 {
+			header = parents[len(parents)-1]
+			if header.Hash() != hash || header.Number.Uint64() != number {
+				return nil, rules.ErrUnknownAncestor
+			}
+			parents = parents[:len(parents)-1]
+		} else {
+			header = chain.GetHeader(hash, number)
+			if header == nil {
+				return nil, rules.ErrUnknownAncestor
+			}
+		}
+		headers = append(headers, header)
+		number, hash = number-1, header.ParentHash
+	}
+	// Previous snapshot found, apply any pending headers on top of it
+	for i := 0; i < len(headers)/2; i++ {
+		headers[i], headers[len(headers)-1-i] = headers[len(headers)-1-i], headers[i]
+	}
+	snap, err := snap.apply(c.signatures, c.logger, headers...)
+	if err != nil {
+		return nil, err
+	}
+	c.recents.Add(snap.Hash, snap)
+
+	// Save checkpoint snapshots to disk
+	if snap.Number%checkpointInterval == 0 && len(headers) > 0 {
+		if err = snap.store(c.DB); err != nil {
+			return nil, err
+		}
+		c.logger.Trace("Stored voting snapshot to disk", "number", snap.Number, "hash", snap.Hash)
+	}
+	return snap, err
+}
+
+// snapshots retrieves the most recent N snapshots from the database.
+func (c *Clique) snapshots(latest uint64, total int) ([]*Snapshot, error) {
+	if total <= 0 {
+		return nil, nil
+	}
+
+	blockEncoded := EncodeBlockNumber(latest)
+
+	tx, err := c.DB.BeginRo(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	cur, err := tx.Cursor(kv.CliqueSeparate)
+	if err != nil {
+		return nil, err
+	}
+	defer cur.Close()
+
+	res := make([]*Snapshot, 0, total)
+	for k, v, err := cur.Seek(blockEncoded); k != nil; k, v, err = cur.Prev() {
+		if err != nil {
+			return nil, err
+		}
+		s := new(Snapshot)
+		if err = json.Unmarshal(v, s); err != nil {
+			return nil, err
+		}
+		s.config = c.ChainConfig
+		res = append(res, s)
+		total--
+		if total == 0 {
+			break
+		}
+	}
+	return res, nil
+}
+
+// applyLausanneHardfork applies the Lausanne storage rewrite hardfork.
+// Reads contract parameters via syscall view calls, then rewrites storage and bytecodes.
+func (c *Clique) applyLausanneHardfork(chain rules.ChainHeaderReader, header *types.Header, st *state.IntraBlockState, syscall rules.SysCallCustom) error {
+	number := header.Number.Uint64()
+
+	snap, err := c.Snapshot(chain, number-1, header.ParentHash, nil)
+	if err != nil {
+		return fmt.Errorf("Lausanne: get parent snapshot: %w", err)
+	}
+	stakeManager := snap.SystemContracts.StakeManager
+	slashManager := snap.SystemContracts.SlashManager
+	validatorContract := c.config.ValidatorContract
+
+	selStakeManagerStorage := crypto.Keccak256([]byte("stakeManagerStorage()"))[:4]
+	selStakeManagerVault := crypto.Keccak256([]byte("stakeManagerVault()"))[:4]
+	selNftContract := crypto.Keccak256([]byte("nftContract()"))[:4]
+	selKKub := crypto.Keccak256([]byte("kkub()"))[:4]
+	selThreshold := crypto.Keccak256([]byte("threshold()"))[:4]
+	selMaxEpochSize := crypto.Keccak256([]byte("maxEpochSize()"))[:4]
+	selSoloSlashRate := crypto.Keccak256([]byte("soloSlashRate()"))[:4]
+
+	stakeManagerStorage, err := cliqueReadAddr(syscall, validatorContract, selStakeManagerStorage, st, header)
+	if err != nil {
+		return fmt.Errorf("Lausanne: stakeManagerStorage: %w", err)
+	}
+	stakeManagerVault, err := cliqueReadAddr(syscall, stakeManager, selStakeManagerVault, st, header)
+	if err != nil {
+		return fmt.Errorf("Lausanne: stakeManagerVault: %w", err)
+	}
+	nftContract, err := cliqueReadAddr(syscall, stakeManager, selNftContract, st, header)
+	if err != nil {
+		return fmt.Errorf("Lausanne: nftContract: %w", err)
+	}
+	kkub, err := cliqueReadAddr(syscall, stakeManager, selKKub, st, header)
+	if err != nil {
+		return fmt.Errorf("Lausanne: kkub: %w", err)
+	}
+	slashThreshold, err := cliqueReadBigInt(syscall, slashManager, selThreshold, st, header)
+	if err != nil {
+		return fmt.Errorf("Lausanne: slashThreshold: %w", err)
+	}
+	slashEpochSize, err := cliqueReadBigInt(syscall, slashManager, selMaxEpochSize, st, header)
+	if err != nil {
+		return fmt.Errorf("Lausanne: slashEpochSize: %w", err)
+	}
+	soloSlashRate, err := cliqueReadBigInt(syscall, stakeManagerStorage, selSoloSlashRate, st, header)
+	if err != nil {
+		return fmt.Errorf("Lausanne: soloSlashRate: %w", err)
+	}
+
+	params := lausanne.LausanneParams{
+		StakeManagerV2:        stakeManager,
+		StakeManagerStorageV2: stakeManagerStorage,
+		StakeManagerVault:     stakeManagerVault,
+		SlashManagerV2:        slashManager,
+		NftContract:           nftContract,
+		KKub:                  kkub,
+		SlashThreshold:        slashThreshold,
+		SlashEpochSize:        slashEpochSize,
+		SoloSlashRate:         soloSlashRate,
+	}
+	instr, err := lausanne.New(params)
+	if err != nil {
+		return fmt.Errorf("Lausanne: build instruction: %w", err)
+	}
+	if err := hardfork.ApplyHardfork(st, instr); err != nil {
+		return fmt.Errorf("Lausanne: apply: %w", err)
+	}
+	c.logger.Info("[Clique] Lausanne hardfork applied", "block", number,
+		"stakeManager", stakeManager, "stakeManagerStorage", stakeManagerStorage,
+		"nftContract", nftContract, "kkub", kkub,
+		"slashThreshold", slashThreshold, "slashEpochSize", slashEpochSize, "soloSlashRate", soloSlashRate)
 	return nil
 }
 
-func NewCliqueAPI(db kv.RoDB, engine rules.EngineReader, blockReader services.FullBlockReader) rpc.API {
-	var c *Clique
-	if casted, ok := engine.(*Clique); ok {
-		c = casted
+// applyBaselHardfork applies the Basel storage rewrite hardfork.
+func (c *Clique) applyBaselHardfork(chain rules.ChainHeaderReader, header *types.Header, st *state.IntraBlockState, syscall rules.SysCallCustom) (uint64, common.Address, error) {
+	config := c.ChainConfig
+	if config.BaselBlock == nil {
+		return 0, common.Address{}, errors.New("Basel: BaselBlock config is nil")
+	}
+	number := header.Number.Uint64()
+
+	snap, err := c.Snapshot(chain, number-1, header.ParentHash, nil)
+	if err != nil {
+		return 0, common.Address{}, fmt.Errorf("Basel: get parent snapshot: %w", err)
+	}
+	stakeManager := snap.SystemContracts.StakeManager
+	slashManager := snap.SystemContracts.SlashManager
+	validatorContract := c.config.ValidatorContract
+
+	selStakeManagerStorage := crypto.Keccak256([]byte("stakeManagerStorage()"))[:4]
+	selStakeManagerVault := crypto.Keccak256([]byte("stakeManagerVault()"))[:4]
+	selNftContract := crypto.Keccak256([]byte("nftContract()"))[:4]
+
+	stakeManagerStorage, err := cliqueReadAddr(syscall, validatorContract, selStakeManagerStorage, st, header)
+	if err != nil {
+		return 0, common.Address{}, fmt.Errorf("Basel: stakeManagerStorage: %w", err)
+	}
+	stakeManagerVault, err := cliqueReadAddr(syscall, stakeManager, selStakeManagerVault, st, header)
+	if err != nil {
+		return 0, common.Address{}, fmt.Errorf("Basel: stakeManagerVault: %w", err)
+	}
+	nftContract, err := cliqueReadAddr(syscall, stakeManager, selNftContract, st, header)
+	if err != nil {
+		return 0, common.Address{}, fmt.Errorf("Basel: nftContract: %w", err)
 	}
 
-	return rpc.API{
-		Namespace: "clique",
-		Version:   "1.0",
-		Service:   &API{db: db, clique: c, blockReader: blockReader},
-		Public:    false,
+	// getValidatorInfoValidatorShareContractByIndex(uint256): index=0
+	selGetValidatorShare := crypto.Keccak256([]byte("getValidatorInfoValidatorShareContractByIndex(uint256)"))[:4]
+	callData := make([]byte, 36) // selector(4) + uint256(0)(32 zero bytes)
+	copy(callData[:4], selGetValidatorShare)
+	officialShareResult, err := syscall(accounts.InternAddress(stakeManagerStorage), callData, st, header, true)
+	if err != nil {
+		return 0, common.Address{}, fmt.Errorf("Basel: officialNodeValidatorShare: %w", err)
 	}
+	if len(officialShareResult) < 32 {
+		return 0, common.Address{}, fmt.Errorf("Basel: officialNodeValidatorShare: short result %d", len(officialShareResult))
+	}
+	var officialNodeValidatorShare common.Address
+	copy(officialNodeValidatorShare[:], officialShareResult[12:32])
+
+	params := basel.BaselParams{
+		StakeManagerV3:             stakeManager,
+		StakeManagerStorageV3:      stakeManagerStorage,
+		BKCValidatorSetV3:          validatorContract,
+		StakeManagerVaultV3:        stakeManagerVault,
+		NftContractV3:              nftContract,
+		OfficialNodeValidatorShare: officialNodeValidatorShare,
+		SlashManagerV3:             slashManager,
+		SuperNodeAddress:           config.BaselBlock.SuperNode,
+		SuperNodeOwnerAddress:      config.BaselBlock.SuperNodeOwner,
+		BaselBlock:                 config.BaselBlock.Block,
+	}
+	instr, nextValidatorId, superNodeAddr, err := basel.New(st, params)
+	if err != nil {
+		return 0, common.Address{}, fmt.Errorf("Basel: build instruction: %w", err)
+	}
+	if err := hardfork.ApplyHardfork(st, instr); err != nil {
+		return 0, common.Address{}, fmt.Errorf("Basel: apply: %w", err)
+	}
+	c.logger.Info("[Clique] Basel hardfork applied", "block", number,
+		"nextValidatorId", nextValidatorId, "superNode", superNodeAddr.Hex())
+	return nextValidatorId, superNodeAddr, nil
+}
+
+// cliqueReadAddr calls a no-arg view function and returns the address result.
+func cliqueReadAddr(syscall rules.SysCallCustom, contract common.Address, selector []byte, st *state.IntraBlockState, header *types.Header) (common.Address, error) {
+	result, err := syscall(accounts.InternAddress(contract), selector, st, header, true)
+	if err != nil {
+		return common.Address{}, err
+	}
+	if len(result) < 32 {
+		return common.Address{}, fmt.Errorf("short result: %d bytes", len(result))
+	}
+	var addr common.Address
+	copy(addr[:], result[12:32])
+	return addr, nil
+}
+
+// cliqueReadBigInt calls a no-arg view function and returns the uint256 result.
+func cliqueReadBigInt(syscall rules.SysCallCustom, contract common.Address, selector []byte, st *state.IntraBlockState, header *types.Header) (*big.Int, error) {
+	result, err := syscall(accounts.InternAddress(contract), selector, st, header, true)
+	if err != nil {
+		return nil, err
+	}
+	if len(result) < 32 {
+		return nil, fmt.Errorf("short result: %d bytes", len(result))
+	}
+	return new(big.Int).SetBytes(result[:32]), nil
 }
 
 // SealHash returns the hash of a block prior to it being sealed.
 func SealHash(header *types.Header) (hash common.Hash) {
 	hasher := crypto.NewKeccakState()
 	defer crypto.ReturnToPool(hasher)
-
 	encodeSigHeader(hasher, header)
 	hasher.Sum(hash[:0])
 	return hash
 }
 
-// CliqueRLP returns the rlp bytes which needs to be signed for the proof-of-authority
-// sealing. The RLP to sign consists of the entire header apart from the 65 byte signature
-// contained at the end of the extra data.
-//
-// Note, the method requires the extra data to be at least 65 bytes, otherwise it
-// panics. This is done to avoid accidentally using both forms (signature present
-// or not), which could be abused to produce different hashes for the same header.
+// CliqueRLP returns the RLP-encoded header bytes that are signed.
 func CliqueRLP(header *types.Header) []byte {
 	b := new(bytes.Buffer)
 	encodeSigHeader(b, header)
@@ -571,7 +900,7 @@ func CliqueRLP(header *types.Header) []byte {
 }
 
 func encodeSigHeader(w io.Writer, header *types.Header) {
-	enc := []any{
+	enc := []interface{}{
 		header.ParentHash,
 		header.UncleHash,
 		header.Coinbase,
@@ -584,66 +913,71 @@ func encodeSigHeader(w io.Writer, header *types.Header) {
 		header.GasLimit,
 		header.GasUsed,
 		header.Time,
-		header.Extra[:len(header.Extra)-crypto.SignatureLength], // Yes, this will panic if extra is too short
+		header.Extra[:len(header.Extra)-crypto.SignatureLength],
 		header.MixDigest,
 		header.Nonce,
 	}
 	if header.BaseFee != nil {
 		enc = append(enc, header.BaseFee)
 	}
+	// Post-Shanghai: include WithdrawalsHash (matches geth Clique SealHash behavior).
+	if header.WithdrawalsHash != nil {
+		enc = append(enc, header.WithdrawalsHash)
+	}
+	if header.BlobGasUsed != nil {
+		enc = append(enc, header.BlobGasUsed)
+	}
+	if header.ExcessBlobGas != nil {
+		enc = append(enc, header.ExcessBlobGas)
+	}
+	if header.ParentBeaconBlockRoot != nil {
+		enc = append(enc, header.ParentBeaconBlockRoot)
+	}
+	if header.RequestsHash != nil {
+		enc = append(enc, header.RequestsHash)
+	}
 	if err := rlp.Encode(w, enc); err != nil {
 		panic("can't encode: " + err.Error())
 	}
 }
 
-func (c *Clique) snapshots(latest uint64, total int) ([]*Snapshot, error) {
-	if total <= 0 {
-		return nil, nil
-	}
-
-	blockEncoded := dbutils.EncodeBlockNumber(latest)
-
-	tx, err := c.DB.BeginRo(context.Background())
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
-	cur, err1 := tx.Cursor(kv.CliqueSeparate)
-	if err1 != nil {
-		return nil, err1
-	}
-	defer cur.Close()
-
-	res := make([]*Snapshot, 0, total)
-	for k, v, err := cur.Seek(blockEncoded); k != nil; k, v, err = cur.Prev() {
-		if err != nil {
-			return nil, err
-		}
-
-		s := new(Snapshot)
-		err = json.Unmarshal(v, s)
-		if err != nil {
-			return nil, err
-		}
-
-		s.config = c.config
-
-		res = append(res, s)
-
-		total--
-		if total == 0 {
-			break
-		}
-	}
-
-	return res, nil
+// isOnEpochStart checks whether the block number is an epoch start.
+func isOnEpochStart(config *chain.Config, number uint64) bool {
+	return number%config.Clique.Epoch == 0
 }
 
-func (c *Clique) GetTransferFunc() evmtypes.TransferFunc {
-	return misc.Transfer
+// isNextBlockPoS checks whether the next block of the given number is in the PoS period.
+func isNextBlockPoS(config *chain.Config, number uint64) bool {
+	return config.IsChaophraya(number + 1)
 }
 
-func (c *Clique) GetPostApplyMessageFunc() evmtypes.PostApplyMessageFunc {
-	return nil
+// needToUpdateValidatorList checks whether the given block should include an updated validator list.
+func needToUpdateValidatorList(config *chain.Config, number uint64) bool {
+	return isNextBlockASpanFirstBlock(config, number) || isNextBlockExactChaophrayaBlock(config, number)
 }
+
+func isNextBlockASpanFirstBlock(config *chain.Config, number uint64) bool {
+	if config.Clique.Span == 0 {
+		return false
+	}
+	nextBlock := number + 1
+	return config.IsChaophraya(nextBlock) && nextBlock%config.Clique.Span == 0
+}
+
+func isNextBlockExactChaophrayaBlock(config *chain.Config, number uint64) bool {
+	nextBlock := number + 1
+	return config.IsChaophraya(nextBlock) && config.ChaophrayaBlock != nil && *config.ChaophrayaBlock == nextBlock
+}
+
+// isInturnDifficulty checks whether the given difficulty is the in-turn difficulty.
+func isInturnDifficulty(diff uint256.Int) bool {
+	return diff.Eq(&diffInTurn)
+}
+
+// isNoturnDifficulty checks whether the given difficulty is the out-of-turn difficulty.
+func isNoturnDifficulty(diff uint256.Int) bool {
+	return diff.Eq(&diffNoTurn)
+}
+
+// _ is a compile-time assertion that Clique implements rules.Engine.
+var _ rules.Engine = (*Clique)(nil)
