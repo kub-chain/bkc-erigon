@@ -62,6 +62,7 @@ import (
 	"github.com/erigontech/erigon/execution/chain"
 	"github.com/erigontech/erigon/execution/protocol/rules"
 	"github.com/erigontech/erigon/execution/protocol/rules/aura"
+	cliqueconsensus "github.com/erigontech/erigon/execution/protocol/rules/clique"
 	"github.com/erigontech/erigon/execution/protocol/rules/ethash"
 	"github.com/erigontech/erigon/execution/protocol/rules/merge"
 	"github.com/erigontech/erigon/execution/state"
@@ -602,6 +603,12 @@ func RemoteServices(ctx context.Context, cfg *httpcfg.HttpCfg, logger log.Logger
 			if cc.TerminalTotalDifficulty != nil {
 				engine = merge.New(engine.(rules.Engine)) // the Merge
 			}
+		} else if cc != nil && cc.Clique != nil {
+			consensusDB, err := kv2.New(dbcfg.ConsensusDB, logger).Path(filepath.Join(cfg.DataDir, "clique")).Accede(true).Open(ctx)
+			if err != nil {
+				return nil, nil, nil, nil, nil, nil, nil, ff, nil, nil, err
+			}
+			engine = cliqueconsensus.New(cc, consensusDB, logger)
 		} else {
 			engine = ethash.NewFaker()
 			if cc.TerminalTotalDifficulty != nil {
@@ -1045,7 +1052,13 @@ func (e *remoteRulesEngine) init(db kv.RoDB, blockReader services.FullBlockReade
 	} else if cc.Bor != nil {
 		eng = bor.NewRo(cc, blockReader, logger)
 	} else if cc.Clique != nil {
-		return errors.New("clique remoteRulesEngine is not supported")
+		cliqueKv, err := remotedb.NewRemote(gointerfaces.VersionFromProto(remotedbserver.KvServiceAPIVersion), logger, remoteKV).
+			WithBucketsConfig(kv.CliqueTablesCfg).
+			Open()
+		if err != nil {
+			return err
+		}
+		eng = cliqueconsensus.New(cc, cliqueKv, logger)
 	} else {
 		eng = ethash.NewFaker()
 	}

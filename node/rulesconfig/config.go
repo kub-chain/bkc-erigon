@@ -30,7 +30,7 @@ import (
 	chainspec "github.com/erigontech/erigon/execution/chain/spec"
 	"github.com/erigontech/erigon/execution/protocol/rules"
 	"github.com/erigontech/erigon/execution/protocol/rules/aura"
-	"github.com/erigontech/erigon/execution/protocol/rules/clique"
+	cliqueconsensus "github.com/erigontech/erigon/execution/protocol/rules/clique"
 	"github.com/erigontech/erigon/execution/protocol/rules/ethash"
 	"github.com/erigontech/erigon/execution/protocol/rules/ethash/ethashcfg"
 	"github.com/erigontech/erigon/execution/protocol/rules/merge"
@@ -94,7 +94,7 @@ func CreateRulesEngine(ctx context.Context, nodeConfig *nodecfg.Config, chainCon
 				panic(err)
 			}
 
-			eng = clique.New(chainConfig, consensusCfg, db, logger)
+			eng = cliqueconsensus.New(chainConfig, db, logger)
 		}
 	case *chain.AuRaConfig:
 		if chainConfig.Aura != nil {
@@ -121,6 +121,16 @@ func CreateRulesEngine(ctx context.Context, nodeConfig *nodecfg.Config, chainCon
 			spanner := bor.NewChainSpanner(borabi.ValidatorSetContractABI(), chainConfig, withoutHeimdall, logger)
 			eng = bor.New(chainConfig, blockReader, spanner, stateReceiver, logger, polygonBridge, heimdallService)
 		}
+	case *chain.CliqueConfig:
+		if chainConfig.Clique != nil {
+			var err error
+			var db kv.RwDB
+			db, err = node.OpenDatabase(ctx, nodeConfig, dbcfg.ConsensusDB, "clique", readonly, logger)
+			if err != nil {
+				panic(err)
+			}
+			eng = cliqueconsensus.New(chainConfig, db, logger)
+		}
 	}
 
 	if eng == nil {
@@ -138,7 +148,7 @@ func CreateRulesEngineBareBones(ctx context.Context, chainConfig *chain.Config, 
 	var consensusConfig any
 
 	if chainConfig.Clique != nil {
-		consensusConfig = chainspec.CliqueSnapshot
+		consensusConfig = chainConfig.Clique
 	} else if chainConfig.Aura != nil {
 		consensusConfig = chainConfig.Aura
 	} else if chainConfig.Bor != nil {

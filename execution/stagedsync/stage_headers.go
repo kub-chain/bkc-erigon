@@ -220,6 +220,14 @@ Loop:
 			}
 		}
 
+		// For PoA chains (e.g. Clique) with old block timestamps, InsertHeaders never
+		// returns inSync=true because the withinMinute check fails. Break here once we
+		// have made forward progress and the anchor queue is empty (no more headers to
+		// request), which means we are at the peer's tip.
+		if wasProgress && req == nil {
+			break
+		}
+
 		loopBlockLimit := uint64(cfg.syncConfig.LoopBlockLimit)
 		if loopBlockLimit > 0 && cfg.hd.Progress() > startProgress+loopBlockLimit {
 			break

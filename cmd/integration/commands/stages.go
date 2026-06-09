@@ -1230,6 +1230,8 @@ func initRulesEngine(ctx context.Context, cc *chain2.Config, dir string, db kv.R
 			Logger:    logger,
 		})
 
+	} else if cc.Clique != nil {
+		rulesConfig = cc.Clique
 	} else {
 		rulesConfig = &config.Ethash
 	}

@@ -606,6 +606,8 @@ func New(ctx context.Context, stack *node.Node, config *ethconfig.Config, logger
 		rulesConfig = &config.Aura
 	} else if chainConfig.Bor != nil {
 		rulesConfig = chainConfig.Bor
+	} else if chainConfig.Clique != nil {
+		rulesConfig = chainConfig.Clique
 	} else {
 		rulesConfig = &config.Ethash
 	}
@@ -733,7 +735,7 @@ func New(ctx context.Context, stack *node.Node, config *ethconfig.Config, logger
 		}
 	}
 
-	const sentryMcDisableBlockDownload = true
+	sentryMcDisableBlockDownload := chainConfig.Clique == nil
 	backend.sentriesClient, err = sentry_multi_client.NewMultiClient(
 		stack.Config().Dirs,
 		backend.chainDB,
