@@ -120,6 +120,10 @@ const (
 	Epoch        = "DevEpoch"        // block_num_u64+block_hash->transition_proof
 	PendingEpoch = "DevPendingEpoch" // block_num_u64+block_hash->transition_proof
 
+	// Clique (BKC PoA)
+	CliqueSeparate     = "CliqueSeparate"     // block_num_u64+block_hash -> snapshot JSON
+	CliqueLastSnapshot = "CliqueLastSnapshot" // "0" -> last snapshot block_num_u64
+
 	// BOR
 	BorTxLookup                = "BlockBorTransactionLookup"  // transaction_hash -> block_num_u64
 	BorEvents                  = "BorEvents"                  // event_id -> event_payload
@@ -326,6 +330,8 @@ var ChaindataTables = []string{
 	HeaderTD,
 	Epoch,
 	PendingEpoch,
+	CliqueSeparate,
+	CliqueLastSnapshot,
 	BorTxLookup,
 	BorEvents,
 	BorEventNums,
@@ -540,6 +546,11 @@ var ChaindataTablesCfg = TableCfg{
 var AuRaTablesCfg = TableCfg{
 	Epoch:        {},
 	PendingEpoch: {},
+}
+
+var CliqueTablesCfg = TableCfg{
+	CliqueSeparate:     {},
+	CliqueLastSnapshot: {},
 }
 
 var BorTablesCfg = TableCfg{
