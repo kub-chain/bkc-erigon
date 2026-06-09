@@ -29,6 +29,12 @@ func (bc *BlockContext) Rules(c *chain.Config) *chain.Rules {
 		chainID = new(big.Int)
 	}
 
+	// Timestamp-based forks (Shanghai onward) follow geth's convention: they only
+	// activate after London is active at the current block number.  Chains that
+	// omit LondonBlock entirely (nil) are treated as always-post-London so that
+	// chains which skip the full fork progression still work.
+	isLondon := c.LondonBlock == nil || c.IsLondon(bc.BlockNumber)
+
 	return &chain.Rules{
 		ChainID:            new(big.Int).Set(chainID),
 		IsHomestead:        c.IsHomestead(bc.BlockNumber),
@@ -40,13 +46,18 @@ func (bc *BlockContext) Rules(c *chain.Config) *chain.Rules {
 		IsIstanbul:         c.IsIstanbul(bc.BlockNumber),
 		IsBerlin:           c.IsBerlin(bc.BlockNumber),
 		IsLondon:           c.IsLondon(bc.BlockNumber),
-		IsShanghai:         c.IsShanghai(bc.Time) || c.IsAgra(bc.BlockNumber),
-		IsCancun:           c.IsCancun(bc.Time),
+		IsShanghai:         (isLondon && c.IsShanghai(bc.Time)) || c.IsAgra(bc.BlockNumber),
+		IsCancun:           isLondon && c.IsCancun(bc.Time),
 		IsNapoli:           c.IsNapoli(bc.BlockNumber),
 		IsBhilai:           c.IsBhilai(bc.BlockNumber),
-		IsPrague:           c.IsPrague(bc.Time) || c.IsBhilai(bc.BlockNumber),
-		IsOsaka:            c.IsOsaka(bc.Time),
-		IsAmsterdam:        c.IsAmsterdam(bc.Time),
-		IsAura:             c.Aura != nil,
+		IsPrague:     (isLondon && c.IsPrague(bc.Time)) || c.IsBhilai(bc.BlockNumber),
+		IsOsaka:      isLondon && c.IsOsaka(bc.Time),
+		IsAmsterdam:  isLondon && c.IsAmsterdam(bc.Time),
+		IsAura:       c.Aura != nil,
+		IsClique:     c.Clique != nil,
+		IsErawan:     c.IsErawan(bc.BlockNumber),
+		IsChaophraya: c.IsChaophraya(bc.BlockNumber),
+		IsLausanne:   c.IsLausanne(bc.BlockNumber),
+		IsBasel:      c.IsBasel(bc.BlockNumber),
 	}
 }

@@ -787,6 +787,8 @@ type Rules struct {
 	IsCancun, IsNapoli, IsBhilai                      bool
 	IsPrague, IsOsaka, IsAmsterdam                    bool
 	IsAura                                            bool
+	IsClique                                          bool
+	IsErawan, IsChaophraya, IsLausanne, IsBasel       bool
 }
 
 // isForked returns whether a fork scheduled at block s is active at the given head block.
