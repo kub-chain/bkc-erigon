@@ -244,8 +244,10 @@ func (st *StateTransition) buyGas(gasBailout bool) error {
 		st.state.SubBalance(st.msg.From(), blobGasVal, tracing.BalanceDecreaseGasBuy)
 	}
 
-	if err := st.gp.SubGas(st.msg.Gas()); err != nil {
-		return err
+	if !st.msg.IsFree() {
+		if err := st.gp.SubGas(st.msg.Gas()); err != nil {
+			return err
+		}
 	}
 	// Correct blockGasUsed will be set later in TransitionDb; set it for the moment to the txn's gas limit
 	// so that st.gp.AddGas(st.blockGasUsed) in the recover block works correctly even if a panic occurs beforehand.
@@ -339,8 +341,8 @@ func (st *StateTransition) preCheck(gasBailout bool) error {
 		}
 	}
 
-	// EIP-7825: Transaction Gas Limit Cap
-	if st.msg.CheckGas() && rules.IsOsaka && st.msg.Gas() > params.MaxTxnGasLimit {
+	// EIP-7825: Transaction Gas Limit Cap; service transactions (IsFree) exempt.
+	if st.msg.CheckGas() && rules.IsOsaka && !st.msg.IsFree() && st.msg.Gas() > params.MaxTxnGasLimit {
 		return fmt.Errorf("%w: address %v, gas limit %d", ErrGasLimitTooHigh, from, st.msg.Gas())
 	}
 
@@ -431,7 +433,9 @@ func (st *StateTransition) TransitionDb(refunds bool, gasBailout bool) (result *
 				if r != state.ErrDependency {
 					log.Debug("Recovered from transition exec failure.", "Error:", r, "stack", dbg.Stack())
 				}
-				st.gp.AddGas(st.blockGasUsed)
+				if !st.msg.IsFree() {
+					st.gp.AddGas(st.blockGasUsed)
+				}
 				depTxIndex := st.evm.IntraBlockState().DepTxIndex()
 				if depTxIndex < 0 {
 					err = fmt.Errorf("transition exec failure: %s at: %s", r, dbg.Stack())
@@ -587,7 +591,9 @@ func (st *StateTransition) TransitionDb(refunds bool, gasBailout bool) (result *
 	}
 	// Also return remaining gas to the block gas counter so it is
 	// available for the next transaction.
-	st.gp.AddGas(st.initialGas - st.blockGasUsed)
+	if !st.msg.IsFree() {
+		st.gp.AddGas(st.initialGas - st.blockGasUsed)
+	}
 
 	effectiveTip := *st.gasPrice
 	if rules.IsLondon {
@@ -598,7 +604,13 @@ func (st *StateTransition) TransitionDb(refunds bool, gasBailout bool) (result *
 		}
 	}
 
-	tipAmount := u256.Mul(u256.U64(st.gasUsed()), effectiveTip) // gasUsed * effectiveTip = how much goes to the block producer (miner, validator)
+	isChaophraya := st.evm.ChainConfig().IsChaophraya(st.evm.Context.BlockNumber)
+	var tipAmount uint256.Int
+	if isChaophraya && !msg.IsFree() {
+		tipAmount = u256.Mul(u256.U64(st.gasUsed()), *st.gasPrice)
+	} else {
+		tipAmount = u256.Mul(u256.U64(st.gasUsed()), effectiveTip)
+	}
 
 	if !st.noFeeBurnAndTip {
 		if err := st.state.AddBalance(coinbase, tipAmount, tracing.BalanceIncreaseRewardTransactionFee); err != nil {
@@ -609,7 +621,7 @@ func (st *StateTransition) TransitionDb(refunds bool, gasBailout bool) (result *
 	var burnAmount uint256.Int
 	var burntContractAddress accounts.Address
 
-	if !msg.IsFree() && rules.IsLondon {
+	if !msg.IsFree() && rules.IsLondon && !isChaophraya {
 		burntContractAddress = st.evm.ChainConfig().GetBurntContract(st.evm.Context.BlockNumber)
 		if !burntContractAddress.IsNil() {
 			burnAmount = u256.Mul(u256.U64(st.gasUsed()), st.evm.Context.BaseFee)

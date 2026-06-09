@@ -192,6 +192,7 @@ var (
 	decoderInterface = reflect.TypeFor[Decoder]()
 	bigInt           = reflect.TypeFor[big.Int]()
 	u256Int          = reflect.TypeFor[uint256.Int]()
+	bigIntType       = reflect.TypeFor[big.Int]()
 )
 
 func makeDecoder(typ reflect.Type, tags rlpstruct.Tags) (dec decoder, err error) {
@@ -207,6 +208,10 @@ func makeDecoder(typ reflect.Type, tags rlpstruct.Tags) (dec decoder, err error)
 		return decodeU256, nil
 	case typ == u256Int:
 		return decodeU256NoPtr, nil
+	case typ == reflect.PointerTo(bigIntType):
+		return decodeBigInt, nil
+	case typ == bigIntType:
+		return decodeBigIntNoPtr, nil
 	case kind == reflect.Pointer:
 		return makePtrDecoder(typ, tags)
 	case reflect.PointerTo(typ).Implements(decoderInterface):
@@ -297,6 +302,24 @@ func decodeBigInt(s *Stream, val reflect.Value) error {
 
 func decodeU256NoPtr(s *Stream, val reflect.Value) error {
 	return decodeU256(s, val.Addr())
+}
+
+func decodeBigIntNoPtr(s *Stream, val reflect.Value) error {
+	return decodeBigInt(s, val.Addr())
+}
+
+func decodeBigInt(s *Stream, val reflect.Value) error {
+	b, err := s.Bytes()
+	if err != nil {
+		return wrapStreamError(err, val.Type())
+	}
+	i := val.Interface().(*big.Int)
+	if i == nil {
+		i = new(big.Int)
+		val.Set(reflect.ValueOf(i))
+	}
+	i.SetBytes(b)
+	return nil
 }
 
 func decodeU256(s *Stream, val reflect.Value) error {
