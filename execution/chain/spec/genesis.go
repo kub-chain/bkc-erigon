@@ -56,12 +56,16 @@ func ReadPrealloc(fileSys fs.FS, filename string) types.GenesisAlloc {
 var (
 	// to preserve same pointer in genesis.Config and Spec.Config, init once and reuse configs
 
-	mainnetChainConfig  = ReadChainConfig(chainspecs, "chainspecs/mainnet.json")
-	sepoliaChainConfig  = ReadChainConfig(chainspecs, "chainspecs/sepolia.json")
-	hoodiChainConfig    = ReadChainConfig(chainspecs, "chainspecs/hoodi.json")
-	gnosisChainConfig   = ReadChainConfig(chainspecs, "chainspecs/gnosis.json")
-	chiadoChainConfig   = ReadChainConfig(chainspecs, "chainspecs/chiado.json")
-	bloatnetChainConfig = ReadChainConfig(chainspecs, "chainspecs/bloatnet.json")
+	mainnetChainConfig      = ReadChainConfig(chainspecs, "chainspecs/mainnet.json")
+	sepoliaChainConfig      = ReadChainConfig(chainspecs, "chainspecs/sepolia.json")
+	hoodiChainConfig        = ReadChainConfig(chainspecs, "chainspecs/hoodi.json")
+	gnosisChainConfig       = ReadChainConfig(chainspecs, "chainspecs/gnosis.json")
+	chiadoChainConfig       = ReadChainConfig(chainspecs, "chainspecs/chiado.json")
+	bloatnetChainConfig     = ReadChainConfig(chainspecs, "chainspecs/bloatnet.json")
+	bkcMainnetChainConfig   = ReadChainConfig(chainspecs, "chainspecs/bkc-mainnet.json")
+	bkcTestnetChainConfig   = ReadChainConfig(chainspecs, "chainspecs/bkc-testnet.json")
+	bkcDevnetChainConfig    = ReadChainConfig(chainspecs, "chainspecs/bkc-devnet.json")
+	bkcLocaltestChainConfig = ReadChainConfig(chainspecs, "chainspecs/bkc-localtest.json")
 )
 
 // MainnetGenesisBlock returns the Ethereum main net genesis block.
@@ -138,6 +142,62 @@ func ChiadoGenesisBlock() *types.Genesis {
 
 func TestGenesisBlock() *types.Genesis {
 	return &types.Genesis{Config: chain.TestChainConfig}
+}
+
+func BkcMainnetGenesisBlock() *types.Genesis {
+	return &types.Genesis{
+		Config:     bkcMainnetChainConfig,
+		Nonce:      0,
+		Timestamp:  0x6088ff55,
+		GasLimit:   0x1C9C380,
+		Difficulty: uint256.NewInt(1),
+		ExtraData:  hexutil.MustDecode("0x000000000000000000000000000000000000000000000000000000000000000060f3e18989052607cf0a1465768855e835a8be46b4a2774135d80fe41e6490f5c5139692f4d03e20f70597d0d39793d0639c22f61a627c174459b8560000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"),
+		Mixhash:    common.Hash{},
+		Coinbase:   common.Address{},
+		Alloc:      ReadPrealloc(allocs, "allocs/bkc-mainnet.json"),
+	}
+}
+
+func BkcTestnetGenesisBlock() *types.Genesis {
+	return &types.Genesis{
+		Config:     bkcTestnetChainConfig,
+		Nonce:      0,
+		Timestamp:  0x6061d2ea,
+		GasLimit:   0x5f5e100,
+		Difficulty: uint256.NewInt(1),
+		ExtraData:  hexutil.MustDecode("0x0000000000000000000000000000000000000000000000000000000000000000a06be4f8ccD1d7B08313c41A493264c51646eb6967dccc3D759608BE4f489251e9626dcFd48Ac3fd47fF249d9b2f0bA639C4Daeb702487bE3d2D2D91FbF1F454d831c60A5cd355bC7639dde1cBACCFBcdfF7a0FA46Df726085d0E9554176BF0A46d76cA20000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"),
+		Mixhash:    common.Hash{},
+		Coinbase:   common.Address{},
+		Alloc:      ReadPrealloc(allocs, "allocs/bkc-testnet.json"),
+	}
+}
+
+func BkcDevnetGenesisBlock() *types.Genesis {
+	return &types.Genesis{
+		Config:     bkcDevnetChainConfig,
+		Nonce:      0,
+		Timestamp:  0x6061d2ea,
+		GasLimit:   0x3dfd240,
+		Difficulty: uint256.NewInt(1),
+		ExtraData:  hexutil.MustDecode("0x0000000000000000000000000000000000000000000000000000000000000000065cac36eaa04041d88704241933c41aabfe83ee0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"),
+		Mixhash:    common.Hash{},
+		Coinbase:   common.Address{},
+		Alloc:      ReadPrealloc(allocs, "allocs/bkc-devnet.json"),
+	}
+}
+
+func BkcLocaltestGenesisBlock() *types.Genesis {
+	return &types.Genesis{
+		Config:     bkcLocaltestChainConfig,
+		Nonce:      0,
+		Timestamp:  0x6061d2ea,
+		GasLimit:   0x3473bc0,
+		Difficulty: uint256.NewInt(1),
+		ExtraData:  hexutil.MustDecode("0x00000000000000000000000000000000000000000000000000000000000000007186b098ae1cFd88c727805aC6D95eC0A198Cfac0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"),
+		Mixhash:    common.Hash{},
+		Coinbase:   common.Address{},
+		Alloc:      ReadPrealloc(allocs, "allocs/bkc-localtest.json"),
+	}
 }
 
 // DeveloperGenesisBlock returns the 'geth --dev' genesis block.

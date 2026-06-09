@@ -42,6 +42,10 @@ func init() {
 	RegisterChainSpec(networkname.Chiado, Chiado)
 	RegisterChainSpec(networkname.Test, Test)
 	RegisterChainSpec(networkname.Bloatnet, Bloatnet)
+	RegisterChainSpec(networkname.BkcMainnet, BkcMainnet)
+	RegisterChainSpec(networkname.BkcTestnet, BkcTestnet)
+	RegisterChainSpec(networkname.BkcDevnet, BkcDevnet)
+	RegisterChainSpec(networkname.BkcLocaltest, BkcLocaltest)
 
 	// verify registered chains
 	for name, spec := range registeredChainsByName {
@@ -217,6 +221,34 @@ var (
 		Genesis:     BloatnetGenesisBlock(),
 		DNSNetwork:  "", // No DNS discovery
 		NetworkID:   12159,
+	}
+
+	BkcMainnet = Spec{
+		Name:        networkname.BkcMainnet,
+		GenesisHash: common.HexToHash("0x8a0f3e54f57e9307b63470c37fbc34d41b45a7c63e3095a8d4511faff7158071"),
+		Config:      bkcMainnetChainConfig,
+		Genesis:     BkcMainnetGenesisBlock(),
+	}
+
+	BkcTestnet = Spec{
+		Name:        networkname.BkcTestnet,
+		GenesisHash: common.HexToHash("0x4b96d514cdc1c5575aa1d08d53e93696cbed58ce28c7126acb5ea29e7c898409"),
+		Config:      bkcTestnetChainConfig,
+		Genesis:     BkcTestnetGenesisBlock(),
+	}
+
+	BkcDevnet = Spec{
+		Name:        networkname.BkcDevnet,
+		GenesisHash: common.HexToHash("0x4c3ba641ed202a69aa3aa27a945f35d07bbaacf6b6a6765c4d3a71a45e7d7c4f"),
+		Config:      bkcDevnetChainConfig,
+		Genesis:     BkcDevnetGenesisBlock(),
+	}
+
+	BkcLocaltest = Spec{
+		Name:        networkname.BkcLocaltest,
+		GenesisHash: common.HexToHash("0x525b15964ee85a306acdf8adb93bc7b9362a77606055251c9769e43c4c9f3332"),
+		Config:      bkcLocaltestChainConfig,
+		Genesis:     BkcLocaltestGenesisBlock(),
 	}
 )
 

@@ -1,0 +1,20 @@
+{
+  "chainName": "bkc-devnet",
+  "chainId": 12124,
+  "consensus": "clique",
+  "homesteadBlock": 0,
+  "eip150Block": 0,
+  "eip155Block": 0,
+  "byzantiumBlock": 0,
+  "constantinopleBlock": 0,
+  "petersburgBlock": 0,
+  "istanbulBlock": 0,
+  "erawanBlock": 150,
+  "chaophrayaBlock": 1459,
+  "clique": {
+    "span": 50,
+    "period": 5,
+    "epoch": 30000,
+    "validatorContract": "0x09Da5b1459e8Db982C3e1a302B5C4bf838e2eD54"
+  }
+}
