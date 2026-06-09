@@ -106,6 +106,13 @@ type Config struct {
 
 	DefaultBlockGasLimit *uint64 `json:"defaultBlockGasLimit,omitempty"`
 
+	// BKC (Bitkub Chain) custom hardforks
+	ErawanBlock            *uint64      `json:"erawanBlock,omitempty"`            // Erawan hardfork block number
+	ChaophrayaBlock        *uint64      `json:"chaophrayaBlock,omitempty"`        // Chaophraya hardfork block number (PoS transition)
+	ChaophrayaBangkokBlock *uint64      `json:"chaophrayaBangkokBlock,omitempty"` // Chaophraya-Bangkok sub-fork (switches to ValidatorContractV2)
+	LausanneBlock          *uint64      `json:"lausanneBlock,omitempty"`          // Lausanne hardfork block number
+	BaselBlock             *BaselConfig `json:"baselBlock,omitempty"`             // Basel hardfork config (nil = not scheduled)
+
 	// Various rules engines
 	Ethash *EthashConfig `json:"ethash,omitempty"`
 	Clique *CliqueConfig `json:"clique,omitempty"`
@@ -687,15 +694,65 @@ func (c *EthashConfig) String() string {
 	return "ethash"
 }
 
-// CliqueConfig is the rules engine configs for proof-of-authority based sealing.
+// CliqueConfig is the consensus engine configuration for BKC's proof-of-authority Clique sealing.
 type CliqueConfig struct {
-	Period uint64 `json:"period"` // Number of seconds between blocks to enforce
-	Epoch  uint64 `json:"epoch"`  // Epoch length to reset votes and checkpoint
+	Period              uint64         `json:"period"`                        // Number of seconds between blocks
+	Epoch               uint64         `json:"epoch"`                         // Epoch length to reset votes and checkpoint
+	Span                uint64         `json:"span"`                          // Size of each span in blocks (post-Chaophraya)
+	ValidatorContract   common.Address `json:"validatorContract"`             // Validator set contract address
+	ValidatorContractV2 common.Address `json:"validatorContractV2,omitempty"` // Validator set contract address (post-ChaophrayaBangkok)
 }
 
-// String implements the stringer interface, returning the rules engine details.
-func (c *CliqueConfig) String() string {
-	return "clique"
+// String implements the stringer interface.
+func (c *CliqueConfig) String() string { return "clique" }
+
+// BaselConfig holds the configuration introduced by the Basel hardfork.
+type BaselConfig struct {
+	Block          *uint64        `json:"block,omitempty"`
+	Period         uint64         `json:"period,omitempty"`
+	SuperNode      common.Address `json:"superNode,omitempty"`
+	SuperNodeOwner common.Address `json:"superNodeOwner,omitempty"`
+}
+
+// isForkedUint64 returns whether a fork scheduled at block s is active at the given head block.
+func isForkedUint64(s *uint64, head uint64) bool {
+	if s == nil {
+		return false
+	}
+	return head >= *s
+}
+
+// IsErawan returns whether num has reached the Erawan hardfork block.
+func (c *Config) IsErawan(num uint64) bool { return isForkedUint64(c.ErawanBlock, num) }
+
+// IsChaophraya returns whether num has reached the Chaophraya hardfork block.
+func (c *Config) IsChaophraya(num uint64) bool { return isForkedUint64(c.ChaophrayaBlock, num) }
+
+// IsChaophrayaBangkok returns whether num has reached the Chaophraya-Bangkok sub-fork block.
+func (c *Config) IsChaophrayaBangkok(num uint64) bool {
+	return isForkedUint64(c.ChaophrayaBangkokBlock, num)
+}
+
+// IsLausanne returns whether num has reached the Lausanne hardfork block.
+func (c *Config) IsLausanne(num uint64) bool { return isForkedUint64(c.LausanneBlock, num) }
+
+// IsBasel returns whether num has reached the Basel hardfork block.
+func (c *Config) IsBasel(num uint64) bool {
+	if c.BaselBlock != nil && c.BaselBlock.Block != nil {
+		return isForkedUint64(c.BaselBlock.Block, num)
+	}
+	return false
+}
+
+// CliqueBlockPeriod returns the block period for Clique, taking into account Basel's override.
+func (c *Config) CliqueBlockPeriod(num uint64) uint64 {
+	if c.Clique != nil && c.IsBasel(num) && c.BaselBlock != nil && c.BaselBlock.Period > 0 {
+		return c.BaselBlock.Period
+	}
+	if c.Clique != nil {
+		return c.Clique.Period
+	}
+	return 2
 }
 
 // Looks up a config value as of a given block number (or time).
