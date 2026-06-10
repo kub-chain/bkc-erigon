@@ -1193,7 +1193,7 @@ func initRulesEngine(ctx context.Context, cc *chain2.Config, dir string, db kv.R
 	var bridgeClient bridge.Client
 	var rulesConfig any
 	if cc.Clique != nil {
-		rulesConfig = chainspec.CliqueSnapshot
+		rulesConfig = cc.Clique
 	} else if cc.Aura != nil {
 		rulesConfig = &config.Aura
 	} else if cc.Bor != nil {
@@ -1230,8 +1230,6 @@ func initRulesEngine(ctx context.Context, cc *chain2.Config, dir string, db kv.R
 			Logger:    logger,
 		})
 
-	} else if cc.Clique != nil {
-		rulesConfig = cc.Clique
 	} else {
 		rulesConfig = &config.Ethash
 	}

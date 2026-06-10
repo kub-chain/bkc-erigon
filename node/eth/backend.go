@@ -606,8 +606,6 @@ func New(ctx context.Context, stack *node.Node, config *ethconfig.Config, logger
 		rulesConfig = &config.Aura
 	} else if chainConfig.Bor != nil {
 		rulesConfig = chainConfig.Bor
-	} else if chainConfig.Clique != nil {
-		rulesConfig = chainConfig.Clique
 	} else {
 		rulesConfig = &config.Ethash
 	}
