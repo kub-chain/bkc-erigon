@@ -69,6 +69,9 @@ const (
 	validatorBytesLength = 40 // Validator has 20 bytes for an address and 20 for a power
 	contractBytesLength  = 60 // Bytes length of 3 PoS contracts (20 each)
 	totalPosContracts    = 3  // Number of PoS contracts checked when retrieving from the validator set contract
+
+	DiffInTurn = uint64(2) // Block difficulty value for in-turn signatures
+	DiffNoTurn = uint64(1) // Block difficulty value for out-of-turn signatures
 )
 
 // Clique proof-of-authority protocol constants.
@@ -151,6 +154,8 @@ type Clique struct {
 	baselSuperNodeAddr common.Address
 
 	FakeDiff bool // Skip difficulty verifications
+
+	proposals map[common.Address]bool // pending governance votes
 }
 
 // New creates a Clique proof-of-authority consensus engine.
@@ -175,6 +180,7 @@ func New(cfg *chain.Config, cliqueDB kv.RwDB, logger log.Logger) *Clique {
 		signatures:  signatures,
 		exitCh:      exitCh,
 		logger:      logger,
+		proposals:   make(map[common.Address]bool),
 	}
 
 	// Warm the cache
@@ -450,8 +456,8 @@ func (c *Clique) FinalizeAndAssemble(config *chain.Config, header *types.Header,
 
 	// Seed gasUsed from the user txn totals so system receipt CumulativeGasUsed continues correctly.
 	gasUsed := &protocol.GasUsed{
-		Receipt:      header.GasUsed,
-		BlockRegular: header.GasUsed,
+		Receipt: header.GasUsed,
+		Block:   header.GasUsed,
 	}
 
 	if c.ChainConfig.IsBasel(number) && number == *c.ChainConfig.BaselBlock.Block {

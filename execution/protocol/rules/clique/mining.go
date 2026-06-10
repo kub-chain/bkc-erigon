@@ -132,12 +132,12 @@ func (c *Clique) applySystemTx(
 			Nonce:    nonce,
 			To:       &contract,
 			GasLimit: math_maxuint64_half,
-			Value:    txValue,
+			Value:    &txValue,
 			Data:     calldata,
 		},
 	}
 
-	signedTx, err := c.signTxFn(c.val, rawTx, c.ChainConfig.ChainID.ToBig())
+	signedTx, err := c.signTxFn(c.val, rawTx, c.ChainConfig.ChainID)
 	if err != nil {
 		return fmt.Errorf("sign system tx: %w", err)
 	}

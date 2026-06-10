@@ -7,7 +7,6 @@ import (
 
 	"github.com/erigontech/erigon/common"
 	"github.com/erigontech/erigon/execution/state"
-	"github.com/erigontech/erigon/execution/tracing"
 	"github.com/erigontech/erigon/execution/types/accounts"
 )
 
@@ -33,7 +32,7 @@ func ApplyHardfork(st *state.IntraBlockState, instr HardForkInstruction) error {
 	}
 	for address, bytecode := range instr.Code {
 		a := accounts.InternAddress(address)
-		if err := st.SetCode(a, bytecode, tracing.CodeChangeUnspecified); err != nil {
+		if err := st.SetCode(a, bytecode); err != nil {
 			return fmt.Errorf("hardfork %s: SetCode %s: %w", instr.Name, address.Hex(), err)
 		}
 	}

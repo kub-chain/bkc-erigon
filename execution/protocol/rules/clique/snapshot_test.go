@@ -434,7 +434,7 @@ func TestClique(t *testing.T) {
 
 			cliqueDB := memdb.NewTestDB(t, dbcfg.ConsensusDB)
 
-			engine := clique.New(&config, chainspec.CliqueSnapshot, cliqueDB, log.New())
+			engine := clique.New(&config, cliqueDB, log.New())
 			engine.FakeDiff = true
 			// Create a pristine blockchain with the genesis injected
 			m := execmoduletester.New(t, execmoduletester.WithGenesisSpec(genesis), execmoduletester.WithEngine(engine))

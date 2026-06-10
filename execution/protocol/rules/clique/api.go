@@ -29,6 +29,7 @@ import (
 	"github.com/erigontech/erigon/db/consensuschain"
 	"github.com/erigontech/erigon/db/kv"
 	"github.com/erigontech/erigon/db/services"
+	"github.com/erigontech/erigon/execution/protocol/rules"
 	"github.com/erigontech/erigon/execution/types"
 	"github.com/erigontech/erigon/rpc"
 )
@@ -41,6 +42,26 @@ type API struct {
 	clique      *Clique
 	logger      log.Logger
 	blockReader services.FullBlockReader
+}
+
+// NewCliqueAPI creates and registers the clique RPC API for use in the RPC daemon.
+func NewCliqueAPI(db kv.RoDB, engine rules.EngineReader, blockReader services.FullBlockReader) rpc.API {
+	cl, _ := engine.(*Clique)
+	logger := log.Root()
+	if cl != nil {
+		logger = cl.logger
+	}
+	return rpc.API{
+		Namespace: "clique",
+		Public:    true,
+		Service: &API{
+			db:          db,
+			clique:      cl,
+			logger:      logger,
+			blockReader: blockReader,
+		},
+		Version: "1.0",
+	}
 }
 
 // GetSnapshot retrieves the state snapshot at a given block.
