@@ -19,6 +19,7 @@ package aura
 import (
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"sync"
 	"sync/atomic"
@@ -27,13 +28,13 @@ import (
 	"github.com/holiman/uint256"
 
 	"github.com/erigontech/erigon/common"
+	"github.com/erigontech/erigon/common/crypto"
 	"github.com/erigontech/erigon/common/dbg"
 	"github.com/erigontech/erigon/common/log/v3"
 	"github.com/erigontech/erigon/db/kv"
 	"github.com/erigontech/erigon/execution/chain"
 	"github.com/erigontech/erigon/execution/protocol/misc"
 	"github.com/erigontech/erigon/execution/protocol/rules"
-	"github.com/erigontech/erigon/execution/protocol/rules/clique"
 	"github.com/erigontech/erigon/execution/protocol/rules/ethash"
 	"github.com/erigontech/erigon/execution/rlp"
 	"github.com/erigontech/erigon/execution/state"
@@ -879,8 +880,11 @@ func (c *AuRa) FinalizeAndAssemble(config *chain.Config, header *types.Header, s
 	return types.NewBlockForAsembling(header, txs, uncles, receipts, withdrawals), nil, nil
 }
 
+// AuraSignerFn is a signer callback for AuRa block signing.
+type AuraSignerFn func(signer common.Address, mimeType string, message []byte) ([]byte, error)
+
 // Authorize injects a private key into the rules engine to mint new blocks with.
-func (c *AuRa) Authorize(signer common.Address, signFn clique.SignerFn) {
+func (c *AuRa) Authorize(signer common.Address, signFn AuraSignerFn) {
 	c.signerMutex.Lock()
 	defer c.signerMutex.Unlock()
 
@@ -1015,7 +1019,33 @@ func calculateScore(parentStep, currentStep, currentEmptySteps uint64) uint256.I
 }
 
 func (c *AuRa) SealHash(header *types.Header) common.Hash {
-	return clique.SealHash(header)
+	hasher := crypto.NewKeccakState()
+	defer crypto.ReturnToPool(hasher)
+	encodeAuraSigHeader(hasher, header)
+	var hash common.Hash
+	hasher.Sum(hash[:0])
+	return hash
+}
+
+func encodeAuraSigHeader(w io.Writer, header *types.Header) {
+	enc := []interface{}{
+		header.ParentHash,
+		header.UncleHash,
+		header.Coinbase,
+		header.Root,
+		header.TxHash,
+		header.ReceiptHash,
+		header.Bloom,
+		header.Difficulty,
+		header.Number,
+		header.GasLimit,
+		header.GasUsed,
+		header.Time,
+		header.Extra[:len(header.Extra)-65],
+		header.MixDigest,
+		header.Nonce,
+	}
+	rlp.Encode(w, enc) //nolint:errcheck
 }
 
 // See https://openethereum.github.io/Permissioning.html#gas-price
