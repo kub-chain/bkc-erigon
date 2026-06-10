@@ -562,6 +562,7 @@ func (st *StateTransition) TransitionDb(refunds bool, gasBailout bool) (result *
 		ret, st.gasRemaining, vmerr = st.evm.Call(sender, st.to(), st.data, st.gasRemaining, st.value, bailout)
 	}
 
+	preRefundGasUsed := st.gasUsed()
 	if refunds && !gasBailout {
 		refundQuotient := params.RefundQuotient
 		if rules.IsLondon {
@@ -588,6 +589,11 @@ func (st *StateTransition) TransitionDb(refunds bool, gasBailout bool) (result *
 		st.gasRemaining = st.initialGas - st.blockGasUsed
 	} else {
 		st.blockGasUsed = st.gasUsed()
+	}
+	// IsFree (BKC system txns): match geth, which records pure EVM execution gas
+	// (no intrinsic, no refund). See systemTxGasUsed for the full rationale.
+	if st.msg.IsFree() {
+		st.blockGasUsed = systemTxGasUsed(preRefundGasUsed, intrinsicGasResult.RegularGas)
 	}
 	// Also return remaining gas to the block gas counter so it is
 	// available for the next transaction.
@@ -641,8 +647,12 @@ func (st *StateTransition) TransitionDb(refunds bool, gasBailout bool) (result *
 		fmt.Printf("%d (%d.%d) Fees %x: tipped: %d, burnt: %d, price: %d, gas: %d\n", st.state.BlockNumber(), st.state.TxIndex(), st.state.Incarnation(), st.msg.From(), &tipAmount, &burnAmount, st.gasPrice, st.gasUsed())
 	}
 
+	receiptGasUsed := st.gasUsed()
+	if st.msg.IsFree() {
+		receiptGasUsed = st.blockGasUsed
+	}
 	result = &evmtypes.ExecutionResult{
-		ReceiptGasUsed:      st.gasUsed(),
+		ReceiptGasUsed:      receiptGasUsed,
 		BlockGasUsed:        st.blockGasUsed,
 		Err:                 vmerr,
 		Reverted:            errors.Is(vmerr, vm.ErrExecutionReverted),
@@ -764,4 +774,30 @@ func (st *StateTransition) refundGas() {
 // Gas used by the transaction with refunds (what the user pays) - see EIP-7778
 func (st *StateTransition) gasUsed() uint64 {
 	return st.initialGas - st.gasRemaining
+}
+
+// systemTxGasUsed converts Erigon's full transition gas figure into the gas a
+// BKC Clique system transaction (IsFree) consumes from geth's point of view.
+//
+// geth executes system txns through a direct EVM call
+// (consensus/clique/contract/client.go: applyMessage -> vmenv.Call), which
+// bypasses the normal message pipeline. That path charges NEITHER intrinsic gas
+// NOR gas refunds; it records only the raw EVM execution gas. Erigon instead
+// runs system txns through the normal TransitionDb, which first subtracts
+// intrinsic gas (and would later apply refunds), inflating the figure.
+//
+// To match geth's header.GasUsed and receiptsRoot we strip the intrinsic gas
+// back out and ignore refunds. preRefundGasUsed must therefore be captured
+// before any refund logic runs (= intrinsic gas + raw EVM execution gas).
+//
+//	geth records:   execGas
+//	erigon computes: intrinsicGas + execGas   (== preRefundGasUsed)
+//	this returns:    preRefundGasUsed - intrinsicGas == execGas
+func systemTxGasUsed(preRefundGasUsed, intrinsicGas uint64) uint64 {
+	if preRefundGasUsed < intrinsicGas {
+		// Defensive: never underflow. Should not happen because the transition
+		// always charges intrinsic gas first, so preRefundGasUsed >= intrinsicGas.
+		return preRefundGasUsed
+	}
+	return preRefundGasUsed - intrinsicGas
 }

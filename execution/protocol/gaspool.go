@@ -30,6 +30,7 @@ import (
 type GasPool struct {
 	mu           sync.RWMutex
 	gas, blobGas uint64
+	reserved     uint64 // gas reserved for BKC Clique system txns; see Reserve
 }
 
 func NewGasPool(gas, blobGas uint64) *GasPool {
@@ -70,6 +71,37 @@ func (gp *GasPool) SubGas(amount uint64) error {
 		gp.gas -= amount
 	}
 	return nil
+}
+
+// Reserve sets aside gas for BKC Clique system txns appended in Finalize,
+// mirroring geth's GasPool.Reserve (commit 769aca38, "feat: add reserved to
+// gas pool"). During block production post-Chaophraya, geth reserves
+// params.SystemTxsGas up front so user txns cannot fill the block past the
+// point where system txns still fit, and excludes the reservation from
+// Used() so header.GasUsed only reflects gas actually consumed.
+//
+// Erigon currently only syncs BKC, so nothing calls this yet; it exists so a
+// future BKC block-production path can reproduce geth's reservation exactly.
+func (gp *GasPool) Reserve(amount uint64) error {
+	if err := gp.SubGas(amount); err != nil {
+		return err
+	}
+	if gp != nil {
+		gp.mu.Lock()
+		defer gp.mu.Unlock()
+		gp.reserved += amount
+	}
+	return nil
+}
+
+// Reserved returns the amount of gas set aside via Reserve.
+func (gp *GasPool) Reserved() uint64 {
+	if gp == nil {
+		return 0
+	}
+	gp.mu.RLock()
+	defer gp.mu.RUnlock()
+	return gp.reserved
 }
 
 // Gas returns the amount of gas remaining in the pool.
@@ -125,5 +157,5 @@ func (gp *GasPool) String() string {
 	}
 	gp.mu.RLock()
 	defer gp.mu.RUnlock()
-	return fmt.Sprintf("gas: %d, blob_gas: %d", gp.gas, gp.blobGas)
+	return fmt.Sprintf("gas: %d, blob_gas: %d, reserved: %d", gp.gas, gp.blobGas, gp.reserved)
 }
