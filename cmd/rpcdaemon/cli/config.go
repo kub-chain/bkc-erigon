@@ -62,7 +62,7 @@ import (
 	"github.com/erigontech/erigon/execution/chain"
 	"github.com/erigontech/erigon/execution/protocol/rules"
 	"github.com/erigontech/erigon/execution/protocol/rules/aura"
-	cliqueconsensus "github.com/erigontech/erigon/execution/protocol/rules/clique"
+	"github.com/erigontech/erigon/execution/protocol/rules/clique"
 	"github.com/erigontech/erigon/execution/protocol/rules/ethash"
 	"github.com/erigontech/erigon/execution/protocol/rules/merge"
 	"github.com/erigontech/erigon/execution/state"
@@ -608,7 +608,7 @@ func RemoteServices(ctx context.Context, cfg *httpcfg.HttpCfg, logger log.Logger
 			if err != nil {
 				return nil, nil, nil, nil, nil, nil, nil, ff, nil, nil, err
 			}
-			engine = cliqueconsensus.New(cc, consensusDB, logger)
+			engine = clique.New(cc, consensusDB, logger)
 		} else {
 			engine = ethash.NewFaker()
 			if cc.TerminalTotalDifficulty != nil {
@@ -1058,7 +1058,7 @@ func (e *remoteRulesEngine) init(db kv.RoDB, blockReader services.FullBlockReade
 		if err != nil {
 			return err
 		}
-		eng = cliqueconsensus.New(cc, cliqueKv, logger)
+		eng = clique.New(cc, cliqueKv, logger)
 	} else {
 		eng = ethash.NewFaker()
 	}

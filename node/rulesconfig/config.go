@@ -30,7 +30,7 @@ import (
 	chainspec "github.com/erigontech/erigon/execution/chain/spec"
 	"github.com/erigontech/erigon/execution/protocol/rules"
 	"github.com/erigontech/erigon/execution/protocol/rules/aura"
-	cliqueconsensus "github.com/erigontech/erigon/execution/protocol/rules/clique"
+	"github.com/erigontech/erigon/execution/protocol/rules/clique"
 	"github.com/erigontech/erigon/execution/protocol/rules/ethash"
 	"github.com/erigontech/erigon/execution/protocol/rules/ethash/ethashcfg"
 	"github.com/erigontech/erigon/execution/protocol/rules/merge"
@@ -94,7 +94,7 @@ func CreateRulesEngine(ctx context.Context, nodeConfig *nodecfg.Config, chainCon
 				panic(err)
 			}
 
-			eng = cliqueconsensus.New(chainConfig, db, logger)
+			eng = clique.New(chainConfig, db, logger)
 		}
 	case *chain.AuRaConfig:
 		if chainConfig.Aura != nil {
@@ -129,7 +129,7 @@ func CreateRulesEngine(ctx context.Context, nodeConfig *nodecfg.Config, chainCon
 			if err != nil {
 				panic(err)
 			}
-			eng = cliqueconsensus.New(chainConfig, db, logger)
+			eng = clique.New(chainConfig, db, logger)
 		}
 	}
 
