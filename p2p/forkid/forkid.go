@@ -262,6 +262,24 @@ func GatherForks(config *chain.Config, genesisTime uint64) (heightForks []uint64
 		}
 	}
 
+	// BKC hardforks are declared as *uint64 rather than *big.Int, so the
+	// reflection above skips them. Geth declares them as *big.Int and includes
+	// them as height forks, so add them explicitly to keep fork IDs identical.
+	// BaselBlock is excluded on purpose: geth's gatherForks skips it as well
+	// (it is a *BaselConfig struct, not a *big.Int).
+	if config.ErawanBlock != nil {
+		heightForks = append(heightForks, *config.ErawanBlock)
+	}
+	if config.ChaophrayaBlock != nil {
+		heightForks = append(heightForks, *config.ChaophrayaBlock)
+	}
+	if config.ChaophrayaBangkokBlock != nil {
+		heightForks = append(heightForks, *config.ChaophrayaBangkokBlock)
+	}
+	if config.LausanneBlock != nil {
+		heightForks = append(heightForks, *config.LausanneBlock)
+	}
+
 	// Sort the fork block numbers & times to permit chronological XOR
 	slices.Sort(heightForks)
 	slices.Sort(timeForks)
