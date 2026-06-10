@@ -62,10 +62,9 @@ var (
 	gnosisChainConfig       = ReadChainConfig(chainspecs, "chainspecs/gnosis.json")
 	chiadoChainConfig       = ReadChainConfig(chainspecs, "chainspecs/chiado.json")
 	bloatnetChainConfig     = ReadChainConfig(chainspecs, "chainspecs/bloatnet.json")
-	bkcMainnetChainConfig   = ReadChainConfig(chainspecs, "chainspecs/bkc-mainnet.json")
-	bkcTestnetChainConfig   = ReadChainConfig(chainspecs, "chainspecs/bkc-testnet.json")
-	bkcDevnetChainConfig    = ReadChainConfig(chainspecs, "chainspecs/bkc-devnet.json")
-	bkcLocaltestChainConfig = ReadChainConfig(chainspecs, "chainspecs/bkc-localtest.json")
+	bkcMainnetChainConfig = ReadChainConfig(chainspecs, "chainspecs/bkc-mainnet.json")
+	bkcTestnetChainConfig = ReadChainConfig(chainspecs, "chainspecs/bkc-testnet.json")
+	bkcDevnetChainConfig  = ReadChainConfig(chainspecs, "chainspecs/bkc-devnet.json")
 )
 
 // MainnetGenesisBlock returns the Ethereum main net genesis block.
@@ -183,20 +182,6 @@ func BkcDevnetGenesisBlock() *types.Genesis {
 		Mixhash:    common.Hash{},
 		Coinbase:   common.Address{},
 		Alloc:      ReadPrealloc(allocs, "allocs/bkc-devnet.json"),
-	}
-}
-
-func BkcLocaltestGenesisBlock() *types.Genesis {
-	return &types.Genesis{
-		Config:     bkcLocaltestChainConfig,
-		Nonce:      0,
-		Timestamp:  0x6061d2ea,
-		GasLimit:   0x3473bc0,
-		Difficulty: uint256.NewInt(1),
-		ExtraData:  hexutil.MustDecode("0x00000000000000000000000000000000000000000000000000000000000000007186b098ae1cFd88c727805aC6D95eC0A198Cfac0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"),
-		Mixhash:    common.Hash{},
-		Coinbase:   common.Address{},
-		Alloc:      ReadPrealloc(allocs, "allocs/bkc-localtest.json"),
 	}
 }
 

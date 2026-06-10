@@ -38,7 +38,6 @@ const (
 	BkcMainnet          = "bkc-mainnet"
 	BkcTestnet          = "bkc-testnet"
 	BkcDevnet           = "bkc-devnet"
-	BkcLocaltest        = "bkc-localtest"
 )
 
 var All = []string{
@@ -56,7 +55,6 @@ var All = []string{
 	BkcMainnet,
 	BkcTestnet,
 	BkcDevnet,
-	BkcLocaltest,
 }
 
 // Supported checks if the given network name is supported by Erigon.

@@ -45,7 +45,6 @@ func init() {
 	RegisterChainSpec(networkname.BkcMainnet, BkcMainnet)
 	RegisterChainSpec(networkname.BkcTestnet, BkcTestnet)
 	RegisterChainSpec(networkname.BkcDevnet, BkcDevnet)
-	RegisterChainSpec(networkname.BkcLocaltest, BkcLocaltest)
 
 	// verify registered chains
 	for name, spec := range registeredChainsByName {
@@ -242,13 +241,6 @@ var (
 		GenesisHash: common.HexToHash("0x4c3ba641ed202a69aa3aa27a945f35d07bbaacf6b6a6765c4d3a71a45e7d7c4f"),
 		Config:      bkcDevnetChainConfig,
 		Genesis:     BkcDevnetGenesisBlock(),
-	}
-
-	BkcLocaltest = Spec{
-		Name:        networkname.BkcLocaltest,
-		GenesisHash: common.HexToHash("0x525b15964ee85a306acdf8adb93bc7b9362a77606055251c9769e43c4c9f3332"),
-		Config:      bkcLocaltestChainConfig,
-		Genesis:     BkcLocaltestGenesisBlock(),
 	}
 )
 
