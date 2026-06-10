@@ -147,23 +147,6 @@ func puthead(buf []byte, smalltag, largetag byte, size uint64) int {
 
 var encoderInterface = reflect.TypeFor[Encoder]()
 
-// makeWriter creates a writer function for the given type.
-func writeBigIntPtr(val reflect.Value, w *encBuffer) error {
-	ptr := val.Interface().(*big.Int)
-	if ptr == nil {
-		w.writeBytes(nil)
-		return nil
-	}
-	w.writeBytes(ptr.Bytes())
-	return nil
-}
-
-func writeBigIntNoPtr(val reflect.Value, w *encBuffer) error {
-	i := val.Addr().Interface().(*big.Int)
-	w.writeBytes(i.Bytes())
-	return nil
-}
-
 func makeWriter(typ reflect.Type, ts rlpstruct.Tags) (writer, error) {
 	kind := typ.Kind()
 	switch {
@@ -177,10 +160,6 @@ func makeWriter(typ reflect.Type, ts rlpstruct.Tags) (writer, error) {
 		return writeU256IntPtr, nil
 	case typ == u256Int:
 		return writeU256IntNoPtr, nil
-	case typ == reflect.PointerTo(reflect.TypeFor[big.Int]()):
-		return writeBigIntPtr, nil
-	case typ == reflect.TypeFor[big.Int]():
-		return writeBigIntNoPtr, nil
 	case kind == reflect.Pointer:
 		return makePtrWriter(typ, ts)
 	case reflect.PointerTo(typ).Implements(encoderInterface):
