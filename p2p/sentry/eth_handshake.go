@@ -67,6 +67,10 @@ func compatStatusPacket(reply eth.StatusPacket, status *sentryproto.StatusData, 
 }
 
 func compatStatusPacket69(reply eth.StatusPacket69, status *sentryproto.StatusData, version, minVersion uint) error {
+	// Mirror geth's readStatus sanity bound on the re-added TD field.
+	if reply.TD != nil && reply.TD.BitLen() > 100 {
+		return fmt.Errorf("too large total difficulty: bitlen %d", reply.TD.BitLen())
+	}
 	return checkCompatibility(reply.NetworkID, reply.ProtocolVersion, reply.Genesis, reply.ForkID, status, version, minVersion)
 }
 
@@ -172,6 +176,7 @@ func encodeStatusPacket(status *sentryproto.StatusData, version uint) eth.Status
 }
 
 func encodeStatusPacket69(status *sentryproto.StatusData, version uint) eth.StatusPacket69 {
+	ourTD := gointerfaces.ConvertH256ToUint256Int(status.TotalDifficulty)
 	genesisHash := gointerfaces.ConvertH256ToHash(status.ForkData.Genesis)
 	return eth.StatusPacket69{
 		ProtocolVersion: uint32(version),
@@ -181,5 +186,6 @@ func encodeStatusPacket69(status *sentryproto.StatusData, version uint) eth.Stat
 		MinimumBlock:    status.MinimumBlockHeight,
 		LatestBlock:     status.MaxBlockHeight,
 		LatestBlockHash: gointerfaces.ConvertH256ToHash(status.BestHash),
+		TD:              ourTD.ToBig(),
 	}
 }

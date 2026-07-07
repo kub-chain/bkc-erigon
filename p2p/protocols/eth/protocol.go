@@ -156,6 +156,13 @@ type StatusPacket69 struct {
 	ForkID                    forkid.ID
 	MinimumBlock, LatestBlock uint64
 	LatestBlockHash           common.Hash
+
+	// TD is the total difficulty of LatestBlockHash. The BKC geth fork re-added
+	// it to the eth/69 status packet because clique/PoSA uses TD as the
+	// fork-choice authority. It must be present on the wire so RLP decode of a
+	// geth status (8 elements) succeeds; mainline eth/69 dropped it. A nil value
+	// encodes as zero.
+	TD *big.Int
 }
 
 // NewBlockHashesPacket is the network packet for the block announcements.
@@ -360,6 +367,13 @@ type ReceiptsRLPPacket66 struct {
 type BlockRangeUpdatePacket struct {
 	Earliest, Latest uint64
 	LatestHash       common.Hash
+
+	// TD is the total difficulty of LatestHash. The BKC geth fork re-added it to
+	// the eth/69 block-range-update packet (clique/PoSA uses TD as the fork-choice
+	// authority as the head advances). It must be present on the wire so RLP
+	// decode of a geth packet (4 elements) succeeds; mainline eth/69 has 3.
+	// A nil value encodes as zero.
+	TD *big.Int
 }
 
 func (packet *BlockRangeUpdatePacket) Validate() error {

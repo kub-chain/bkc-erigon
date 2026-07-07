@@ -513,6 +513,8 @@ func (h *Hook) maybeAnnounceBlockRange(finishStageBeforeSync, finishStageAfterSy
 		Earliest:   status.MinimumBlockHeight,
 		Latest:     status.MaxBlockHeight,
 		LatestHash: gointerfaces.ConvertH256ToHash(status.BestHash),
+		// BKC eth/69: carry TD so geth's 4-element BlockRangeUpdatePacket decodes.
+		TD: gointerfaces.ConvertH256ToUint256Int(status.TotalDifficulty).ToBig(),
 	}
 
 	if err := packet.Validate(); err != nil {

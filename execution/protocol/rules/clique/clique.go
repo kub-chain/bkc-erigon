@@ -728,8 +728,17 @@ func (c *Clique) applyLausanneHardfork(chain rules.ChainHeaderReader, header *ty
 	}
 	stakeManager := snap.SystemContracts.StakeManager
 	slashManager := snap.SystemContracts.SlashManager
+	// Match geth's getValidatorContract: post-ChaophrayaBangkok the active validator set is
+	// ValidatorContractV2. stakeManagerStorage() must be read from it, else the Lausanne slot
+	// rewrite targets the wrong storage-manager address and diverges the state root.
 	validatorContract := c.config.ValidatorContract
+	if c.ChainConfig.IsChaophrayaBangkok(number) {
+		validatorContract = c.config.ValidatorContractV2
+	}
 
+	// The parameter view-calls below are constant calls (constCall=true), so each EVM
+	// execution self-reverts its own state changes on return (RestoreState). No committed
+	// residue survives, so no outer snapshot/revert wrapper is needed here.
 	selStakeManagerStorage := crypto.Keccak256([]byte("stakeManagerStorage()"))[:4]
 	selStakeManagerVault := crypto.Keccak256([]byte("stakeManagerVault()"))[:4]
 	selNftContract := crypto.Keccak256([]byte("nftContract()"))[:4]
@@ -806,8 +815,16 @@ func (c *Clique) applyBaselHardfork(chain rules.ChainHeaderReader, header *types
 	}
 	stakeManager := snap.SystemContracts.StakeManager
 	slashManager := snap.SystemContracts.SlashManager
+	// Same ChaophrayaBangkok V1/V2 selection as Lausanne — read stakeManagerStorage() from the
+	// active validator contract, not the hardcoded V1 address.
 	validatorContract := c.config.ValidatorContract
+	if c.ChainConfig.IsChaophrayaBangkok(number) {
+		validatorContract = c.config.ValidatorContractV2
+	}
 
+	// The parameter view-calls below are constant calls (constCall=true), so each EVM
+	// execution self-reverts its own state changes on return (RestoreState). No committed
+	// residue survives, so no outer snapshot/revert wrapper is needed here.
 	selStakeManagerStorage := crypto.Keccak256([]byte("stakeManagerStorage()"))[:4]
 	selStakeManagerVault := crypto.Keccak256([]byte("stakeManagerVault()"))[:4]
 	selNftContract := crypto.Keccak256([]byte("nftContract()"))[:4]

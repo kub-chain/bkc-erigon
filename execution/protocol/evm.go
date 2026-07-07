@@ -43,7 +43,11 @@ func NewEVMBlockContext(header *types.Header, blockHashFunc func(n uint64) (comm
 	// If we don't have an explicit author (i.e. not mining), extract from the header
 	var beneficiary accounts.Address
 	if author.IsNil() {
-		if config.Bor != nil && config.Bor.IsRio(header.Number.Uint64()) {
+		if config.IsErawan(header.Number.Uint64()) {
+			// Post-Erawan (BKC PoSA): header.Coinbase is the authoritative beneficiary.
+			// Pre-Erawan, Clique sealer address is recovered from the extra-data seal.
+			beneficiary = accounts.InternAddress(header.Coinbase)
+		} else if config.Bor != nil && config.Bor.IsRio(header.Number.Uint64()) {
 			beneficiary = config.Bor.CalculateCoinbase(header.Number.Uint64())
 
 			// In case the coinbase is not set post Rio, use the default coinbase
