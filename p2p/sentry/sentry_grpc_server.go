@@ -26,7 +26,7 @@ import (
 	"fmt"
 	"io"
 	"math"
-secr	"math/big"
+	"math/big"
 	"math/rand"
 	"net"
 	"slices"
