@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+secr	"math/big"
 	"math/rand"
 	"net"
 	"slices"
@@ -79,6 +80,7 @@ type PeerInfo struct {
 	deadlines             []time.Time // Request deadlines
 	latestDealine         time.Time
 	minBlock, height      uint64
+	td                    *big.Int // total difficulty advertised in the peer's eth/69 Status (fork-choice authority on BKC clique/PoSA); nil until handshake
 	rw                    p2p.MsgReadWriter
 	protocol, witProtocol uint
 	knownWitnesses        *wit.KnownCache // Set of witness hashes (`witness.Headers[0].Hash()`) known to be known by this peer
@@ -279,6 +281,32 @@ func (pi *PeerInfo) SetMinimumBlock(newMinBlock uint64) {
 	pi.lock.Lock()
 	pi.minBlock = newMinBlock
 	pi.lock.Unlock()
+}
+
+// TD returns the total difficulty the peer advertised in its eth/69 Status
+// handshake, or nil if not yet known. On BKC (pre-merge clique/PoSA) TD is the
+// fork-choice authority, so this mirrors geth's per-peer TD tracking.
+func (pi *PeerInfo) TD() *big.Int {
+	pi.lock.RLock()
+	defer pi.lock.RUnlock()
+	if pi.td == nil {
+		return nil
+	}
+	return new(big.Int).Set(pi.td)
+}
+
+// SetTD records the peer's advertised total difficulty (monotonic: only accept a
+// value >= the one already stored, since a peer's head TD never decreases on a
+// clique chain). Threadsafe.
+func (pi *PeerInfo) SetTD(td *big.Int) {
+	if td == nil {
+		return
+	}
+	pi.lock.Lock()
+	defer pi.lock.Unlock()
+	if pi.td == nil || td.Cmp(pi.td) > 0 {
+		pi.td = new(big.Int).Set(td)
+	}
 }
 
 // ClearDeadlines goes through the deadlines of
@@ -785,6 +813,7 @@ func NewGrpcServer(ctx context.Context, dialCandidates func() enode.Iterator, re
 			}
 
 			var minBlock, latestBlock uint64
+			var peerTD *big.Int
 			if protocol >= direct.ETH69 {
 				statusPacket69, err := handShake[eth.StatusPacket69](ctx, status, rw, protocol, protocol, encodeStatusPacket69, compatStatusPacket69, handshakeTimeout)
 				if err != nil {
@@ -793,6 +822,7 @@ func NewGrpcServer(ctx context.Context, dialCandidates func() enode.Iterator, re
 
 				minBlock = statusPacket69.MinimumBlock
 				latestBlock = statusPacket69.LatestBlock
+				peerTD = statusPacket69.TD // fork-choice authority on BKC clique/PoSA
 			} else {
 				statusPacket, err := handShake[eth.StatusPacket](ctx, status, rw, protocol, protocol, encodeStatusPacket, compatStatusPacket, handshakeTimeout)
 				if err != nil {
@@ -817,6 +847,7 @@ func NewGrpcServer(ctx context.Context, dialCandidates func() enode.Iterator, re
 
 			if protocol >= direct.ETH69 {
 				peerInfo.SetBlockRange(minBlock, latestBlock)
+				peerInfo.SetTD(peerTD)
 			}
 
 			peerInfo.protocol = protocol
@@ -1185,6 +1216,31 @@ func (ss *GrpcServer) findBestPeersWithPermit(peerCount int) []*PeerInfo {
 		foundPeers[i] = peerRef.pi
 	}
 	return foundPeers
+}
+
+// findPeerWithHighestTD selects the available peer advertising the greatest
+// eth/69 handshake TD (with request permits free). On BKC (pre-merge clique/PoSA)
+// TD is the fork-choice authority, so this mirrors geth's peerWithHighestTD peer
+// preference. Peers that never advertised a TD (nil) are skipped.
+func (ss *GrpcServer) findPeerWithHighestTD() (*PeerInfo, bool) {
+	var foundPeerInfo *PeerInfo
+	var bestTD *big.Int
+	now := time.Now()
+	ss.rangePeers(func(peerInfo *PeerInfo) bool {
+		td := peerInfo.TD()
+		if td == nil {
+			return true
+		}
+		if bestTD != nil && td.Cmp(bestTD) <= 0 {
+			return true
+		}
+		if peerInfo.ClearDeadlines(now, false /* givePermit */) < maxPermitsPerPeer {
+			bestTD = td
+			foundPeerInfo = peerInfo
+		}
+		return true
+	})
+	return foundPeerInfo, foundPeerInfo != nil
 }
 
 func (ss *GrpcServer) findPeerByMinBlock(minBlock uint64) (*PeerInfo, bool) {
