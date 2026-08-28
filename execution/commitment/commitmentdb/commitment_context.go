@@ -258,7 +258,21 @@ func (sdc *SharedDomainsCommitmentContext) ComputeCommitment(ctx context.Context
 	//}
 	if updateCount == 0 {
 		rootHash, err = sdc.patriciaTrie.RootHash()
-		return rootHash, err
+		if err != nil {
+			return nil, err
+		}
+		// A range of blocks can legitimately dirty no state at all: on clique/PoSA
+		// chains an empty block pays no reward, so nothing is touched. The stored
+		// commitment state is what SeekCommitment restores execution progress from,
+		// so it has to advance even when the trie did not change — otherwise progress
+		// pins to the last block that did change state and the execution stage
+		// re-runs the same range forever.
+		if saveState {
+			if err = sdc.encodeAndStoreCommitmentState(sdc.trieContext(tx, blockNum, txNum), blockNum, txNum); err != nil {
+				return nil, err
+			}
+		}
+		return rootHash, nil
 	}
 
 	// data accessing functions should be set when domain is opened/shared context updated

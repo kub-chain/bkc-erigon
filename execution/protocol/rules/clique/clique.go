@@ -143,6 +143,7 @@ type Clique struct {
 	exitCh          chan struct{}
 	logger          log.Logger
 	currentCoinbase common.Address // coinbase of the block currently being executed
+	currentBlockNum uint64         // number of the block currently being executed
 
 	// Mining fields — nil when running in sync-only mode.
 	val      common.Address // validator address for block sealing
@@ -226,14 +227,21 @@ func (c *Clique) TxDependencies(header *types.Header) [][]int {
 // BKC system transactions (initialSuperNode, commitSpan, distributeIncoming) are sent
 // from the block coinbase with gas=MaxUint64/2 and gasPrice=0. Mark them free so they
 // bypass the block gas limit check.
+// The rule only exists from Chaophraya onward, so it is gated on the block being
+// executed and not merely on the fork being configured: geth's counterpart
+// (Clique.IsSystemTransaction, reached only after Finalize's IsChaophraya guard)
+// classifies nothing before the fork, and treating a pre-fork zero-gas-price
+// coinbase transaction as free here would charge gas differently than geth and
+// diverge the receipt root.
 func (c *Clique) IsServiceTransaction(sender accounts.Address, syscall rules.SystemCall) bool {
-	if c.ChainConfig.ChaophrayaBlock != nil {
-		c.lock.RLock()
-		coinbase := c.currentCoinbase
-		c.lock.RUnlock()
-		return sender == accounts.InternAddress(coinbase)
+	c.lock.RLock()
+	coinbase := c.currentCoinbase
+	blockNum := c.currentBlockNum
+	c.lock.RUnlock()
+	if !c.ChainConfig.IsChaophraya(blockNum) {
+		return false
 	}
-	return false
+	return sender == accounts.InternAddress(coinbase)
 }
 
 // CalculateRewards implements rules.EngineReader. Clique has no block rewards.
@@ -394,9 +402,13 @@ func (c *Clique) Prepare(chain rules.ChainHeaderReader, header *types.Header, ib
 func (c *Clique) Initialize(config *chain.Config, chain rules.ChainHeaderReader, header *types.Header,
 	st *state.IntraBlockState, syscall rules.SysCallCustom, logger log.Logger, tracer *tracing.Hooks) error {
 
-	// Track coinbase so IsServiceTransaction can recognise system txns in this block.
+	// Track coinbase and number so IsServiceTransaction can recognise system txns
+	// in this block. Both are written together under one lock: the fork gate and
+	// the sender comparison must describe the same block or the rule can be
+	// applied to a block it does not belong to.
 	c.lock.Lock()
 	c.currentCoinbase = header.Coinbase
+	c.currentBlockNum = header.Number.Uint64()
 	c.lock.Unlock()
 
 	number := header.Number.Uint64()
@@ -965,8 +977,17 @@ func encodeSigHeader(w io.Writer, header *types.Header) {
 }
 
 // isOnEpochStart checks whether the block number is an epoch start.
+//
+// A zero epoch means "unset". New applies epochLength to its own CliqueConfig
+// copy, but this is reached with the raw chain config — header verification
+// passes chain.Config() — which still holds the zero, so the default has to be
+// applied here or the modulo divides by zero and panics.
 func isOnEpochStart(config *chain.Config, number uint64) bool {
-	return number%config.Clique.Epoch == 0
+	epoch := config.Clique.Epoch
+	if epoch == 0 {
+		epoch = epochLength
+	}
+	return number%epoch == 0
 }
 
 // isNextBlockPoS checks whether the next block of the given number is in the PoS period.

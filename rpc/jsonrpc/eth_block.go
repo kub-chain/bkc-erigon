@@ -28,6 +28,7 @@ import (
 	"github.com/erigontech/erigon/common/log/v3"
 	"github.com/erigontech/erigon/common/math"
 	"github.com/erigontech/erigon/db/kv"
+	"github.com/erigontech/erigon/db/rawdb"
 	"github.com/erigontech/erigon/execution/protocol"
 	"github.com/erigontech/erigon/execution/state"
 	"github.com/erigontech/erigon/execution/types"
@@ -214,6 +215,23 @@ func (api *APIImpl) CallBundle(ctx context.Context, txHashes []common.Hash, stat
 }
 
 // GetBlockByNumber implements eth_getBlockByNumber. Returns information about a block given the block's number.
+// setTotalDifficulty adds the cumulative difficulty of a block to the RPC
+// response. Erigon keeps writing kv.HeaderTD during header download (see
+// headerdownload.HeaderInserter), but the JSON-RPC layer never surfaced it, so
+// eth_getBlockBy* reported no totalDifficulty at all. Clique/PoSA chains such as
+// BKC use TD as the fork-choice authority, so tooling that reads the field off
+// the RPC saw nothing while the value was present on disk and on the wire.
+//
+// A missing entry is left absent rather than reported as zero: zero is a
+// legitimate difficulty, so it must not double as "unknown".
+func setTotalDifficulty(tx kv.Getter, additionalFields map[string]any, hash common.Hash, number uint64) {
+	td, err := rawdb.ReadTd(tx, hash, number)
+	if err != nil || td == nil {
+		return
+	}
+	additionalFields["totalDifficulty"] = (*hexutil.Big)(td)
+}
+
 func (api *APIImpl) GetBlockByNumber(ctx context.Context, number rpc.BlockNumber, fullTx bool) (map[string]any, error) {
 	tx, err := api.db.BeginTemporalRo(ctx)
 	if err != nil {
@@ -254,6 +272,8 @@ func (api *APIImpl) GetBlockByNumber(ctx context.Context, number rpc.BlockNumber
 			borTxHash = possibleBorTxnHash
 		}
 	}
+
+	setTotalDifficulty(tx, additionalFields, b.Hash(), b.NumberU64())
 
 	response, err := ethapi.RPCMarshalBlockEx(b, true, fullTx, borTx, borTxHash, additionalFields)
 	if err == nil && number == rpc.PendingBlockNumber {
@@ -323,6 +343,8 @@ func (api *APIImpl) GetBlockByHash(ctx context.Context, numberOrHash rpc.BlockNu
 			borTxHash = possibleBorTxnHash
 		}
 	}
+
+	setTotalDifficulty(tx, additionalFields, block.Hash(), number)
 
 	response, err := ethapi.RPCMarshalBlockEx(block, true, fullTx, borTx, borTxHash, additionalFields)
 	if err == nil && int64(number) == rpc.PendingBlockNumber.Int64() {

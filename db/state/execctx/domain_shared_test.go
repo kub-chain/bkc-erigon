@@ -1751,3 +1751,79 @@ func TestSharedDomain_TouchChangedKeysFromHistory(t *testing.T) {
 		require.Equal(t, expectedRootHash, rootHash)
 	}
 }
+
+// TestSharedDomain_SeekCommitmentAdvancesOnEmptyBlocks covers a batch of blocks
+// that dirties no state at all. On clique/PoSA chains an empty block pays no
+// reward, so nothing is touched and the trie update set stays empty — but
+// ComputeCommitment(saveState=true) must still advance the persisted
+// (blockNum, txNum) record, because SeekCommitment is what execution restores
+// its progress from. When it did not, the execution stage restarted from the
+// last block that happened to change state and re-ran the same range forever.
+func TestSharedDomain_SeekCommitmentAdvancesOnEmptyBlocks(t *testing.T) {
+	if testing.Short() {
+		t.Skip()
+	}
+	t.Parallel()
+
+	stepSize := uint64(8)
+	require := require.New(t)
+	db := newTestDb(t, stepSize)
+	ctx := context.Background()
+
+	const stateBlock = uint64(10) // last block that writes state
+	const emptyBlock = uint64(50) // end of a run of empty blocks after it
+	maxTxNumOf := func(blockNum uint64) uint64 { return blockNum*2 + 1 }
+
+	rwTx, err := db.BeginTemporalRw(ctx)
+	require.NoError(err)
+	defer rwTx.Rollback()
+	for blockNum := uint64(0); blockNum <= emptyBlock; blockNum++ {
+		require.NoError(rawdbv3.TxNums.Append(rwTx, blockNum, maxTxNumOf(blockNum)))
+	}
+
+	// Execute up to stateBlock, writing accounts, and persist the commitment.
+	doms, err := execctx.NewSharedDomains(ctx, rwTx, log.New())
+	require.NoError(err)
+	addr := make([]byte, length.Addr)
+	for i := uint64(0); i < 4; i++ {
+		addr[0] = byte(i)
+		acc := accounts.Account{Nonce: i, Balance: *uint256.NewInt(i + 1)}
+		require.NoError(doms.DomainPut(kv.AccountsDomain, rwTx, addr, accounts3.SerialiseV3(&acc), i, nil))
+	}
+	rootAfterState, err := doms.ComputeCommitment(ctx, rwTx, true, stateBlock, maxTxNumOf(stateBlock), "", nil)
+	require.NoError(err)
+	require.NoError(doms.Flush(ctx, rwTx))
+	doms.Close()
+	require.NoError(rwTx.Commit())
+
+	rwTx, err = db.BeginTemporalRw(ctx)
+	require.NoError(err)
+	defer rwTx.Rollback()
+	doms, err = execctx.NewSharedDomains(ctx, rwTx, log.New())
+	require.NoError(err)
+	_, restoredBlock, err := doms.SeekCommitment(ctx, rwTx)
+	require.NoError(err)
+	require.Equal(stateBlock, restoredBlock, "sanity: commitment must be restored at the block that wrote state")
+
+	// Now execute stateBlock+1..emptyBlock without touching state at all, which
+	// is what an empty rewardless clique block does, and commit the batch.
+	rootAfterEmpty, err := doms.ComputeCommitment(ctx, rwTx, true, emptyBlock, maxTxNumOf(emptyBlock), "", nil)
+	require.NoError(err)
+	require.Equal(rootAfterState, rootAfterEmpty, "empty blocks must not change the trie root")
+	require.NoError(doms.Flush(ctx, rwTx))
+	doms.Close()
+	require.NoError(rwTx.Commit())
+
+	// A fresh SharedDomains must resume after the empty batch, not before it.
+	rwTx, err = db.BeginTemporalRw(ctx)
+	require.NoError(err)
+	defer rwTx.Rollback()
+	doms, err = execctx.NewSharedDomains(ctx, rwTx, log.New())
+	require.NoError(err)
+	defer doms.Close()
+
+	txNum, blockNum, err := doms.SeekCommitment(ctx, rwTx)
+	require.NoError(err)
+	require.Equal(emptyBlock, blockNum, "progress must advance across a batch that dirtied no state")
+	require.Equal(maxTxNumOf(emptyBlock), txNum, "txNum must advance with the block")
+}
