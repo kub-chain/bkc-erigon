@@ -38,6 +38,7 @@ import (
 	"github.com/erigontech/erigon/execution/exec"
 	"github.com/erigontech/erigon/execution/rlp"
 	"github.com/erigontech/erigon/execution/stagedsync/headerdownload"
+	"github.com/erigontech/erigon/execution/stagedsync/stages"
 	"github.com/erigontech/erigon/execution/types"
 	"github.com/erigontech/erigon/node/ethconfig"
 )
@@ -139,6 +140,16 @@ func HeadersPOW(s *StageState, u Unwinder, ctx context.Context, tx kv.RwTx, cfg 
 
 	headerInserter := headerdownload.NewHeaderInserter(logPrefix, localTd, startProgress, cfg.blockReader)
 	cfg.hd.SetHeaderReader(exec.NewChainReader(cfg.chainConfig, tx, cfg.blockReader, logger))
+
+	// If Execution is behind the headers we already hold (e.g. Execution stopped early
+	// on LoopBlockLimit), the rest of the pipeline has work to do without any new headers.
+	// Remember that so we don't block this cycle waiting on the network when the peer's
+	// head equals ours and no new blocks are being announced.
+	execProgress, err := stages.GetStageProgress(tx, stages.Execution)
+	if err != nil {
+		return err
+	}
+	downstreamBehind := execProgress < startProgress
 
 	stopped := false
 	var noProgressCounter uint = 0
@@ -262,6 +273,15 @@ Loop:
 			prevProgress = progress
 		case <-timer.C:
 			logger.Trace("RequestQueueTime (header) ticked")
+			// No header delivered within the request window and nothing new was inserted this
+			// cycle. If downstream stages are behind, yield to them instead of spinning here;
+			// the stage loop re-enters Headers on the next cycle and picks up anything the
+			// peer delivered in the meantime.
+			if downstreamBehind && !wasProgress {
+				logger.Debug(fmt.Sprintf("[%s] No new headers, execution is behind; moving to the next stage", logPrefix),
+					"headers", startProgress, "execution", execProgress)
+				break Loop
+			}
 		case <-cfg.hd.DeliveryNotify:
 			logger.Trace("headerLoop woken up by the incoming request")
 		}
