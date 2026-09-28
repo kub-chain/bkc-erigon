@@ -324,7 +324,9 @@ Loop:
 
 	if s.State.posTransition != nil {
 		logger.Info(fmt.Sprintf("[%s] Transitioned to POS", logPrefix), "block", *s.State.posTransition)
-	} else {
+	} else if headerInserter.GetHighest() != 0 {
+		// GetHighest is 0 when the cycle inserted nothing (e.g. the stage yielded to
+		// downstream stages); the summary would then underflow to ~2^64 headers.
 		headers := headerInserter.GetHighest() - startProgress
 		secs := time.Since(startTime).Seconds()
 
