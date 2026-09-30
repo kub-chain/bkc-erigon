@@ -34,15 +34,66 @@ import (
 	"github.com/erigontech/erigon/polygon/bor/borcfg"
 )
 
+// BaseFeeParams are the inputs of the EIP-1559 base fee computation that some
+// chains make configurable. Ethereum uses fixed values; BKC's KIP-1559 reads them
+// from its StakeManager contract every block.
+type BaseFeeParams struct {
+	ElasticityMultiplier     uint64
+	BaseFeeChangeDenominator uint64
+	// PrevElasticityMultiplier is the elasticity in force one block earlier, used
+	// to rescale the parent gas limit when governance changes the elasticity after
+	// the fork. 0 means unknown or unchanged: no rescale.
+	PrevElasticityMultiplier uint64
+	// InitialBaseFee is the base fee of the first EIP-1559 block.
+	InitialBaseFee *uint256.Int
+	// MinBaseFee is the floor the base fee never falls below. nil means no floor.
+	MinBaseFee *uint256.Int
+}
+
+// UsesKIP1559 reports whether the chain prices blocks with BKC's KIP-1559 rules
+// instead of Ethereum's. Every BKC network carries a Chaophraya block; no other
+// clique chain does.
+func UsesKIP1559(config *chain.Config) bool {
+	return config.Clique != nil && config.ChaophrayaBlock != nil
+}
+
+// DefaultBaseFeeParams returns the base fee parameters a chain uses when nothing
+// overrides them. For BKC these are the values the London fork seeds on chain, so
+// they are exact until governance changes them.
+func DefaultBaseFeeParams(config *chain.Config, parentNumber uint64) BaseFeeParams {
+	if UsesKIP1559(config) {
+		return BaseFeeParams{
+			ElasticityMultiplier:     params.ElasticityMultiplier,
+			BaseFeeChangeDenominator: params.BaseFeeChangeDenominator,
+			InitialBaseFee:           uint256.NewInt(params.InitialBaseFee),
+			MinBaseFee:               uint256.NewInt(params.InitialBaseFee),
+		}
+	}
+	return BaseFeeParams{
+		ElasticityMultiplier:     params.ElasticityMultiplier,
+		BaseFeeChangeDenominator: getBaseFeeChangeDenominator(config.Bor, parentNumber),
+		InitialBaseFee:           uint256.NewInt(params.InitialBaseFee),
+	}
+}
+
 // VerifyEip1559Header verifies some header attributes which were changed in EIP-1559,
 // - gas limit check
 // - basefee check
 func VerifyEip1559Header(config *chain.Config, parent, header *types.Header, skipGasLimit bool) error {
+	return VerifyEip1559HeaderWithParams(config, parent, header, DefaultBaseFeeParams(config, parent.Number.Uint64()), skipGasLimit)
+}
+
+// VerifyEip1559HeaderWithParams is VerifyEip1559Header with explicit base fee parameters.
+func VerifyEip1559HeaderWithParams(config *chain.Config, parent, header *types.Header, p BaseFeeParams, skipGasLimit bool) error {
 	if !skipGasLimit {
 		// Verify that the gas limit remains within allowed bounds
 		parentGasLimit := parent.GasLimit
 		if !config.IsLondon(parent.Number.Uint64()) {
-			parentGasLimit = parent.GasLimit * params.ElasticityMultiplier
+			// Fork activation: rescale by the elasticity so the gas target stays continuous.
+			parentGasLimit = parent.GasLimit * p.ElasticityMultiplier
+		} else if p.PrevElasticityMultiplier != 0 && p.PrevElasticityMultiplier != p.ElasticityMultiplier {
+			// Elasticity changed after the fork: rescale by new/old for the same reason.
+			parentGasLimit = parent.GasLimit * p.ElasticityMultiplier / p.PrevElasticityMultiplier
 		}
 		if err := VerifyGaslimit(parentGasLimit, header.GasLimit); err != nil {
 			return err
@@ -53,7 +104,7 @@ func VerifyEip1559Header(config *chain.Config, parent, header *types.Header, ski
 		return errors.New("header is missing baseFee")
 	}
 	// Verify the baseFee is correct based on the parent header.
-	expectedBaseFee := CalcBaseFee(config, parent)
+	expectedBaseFee := CalcBaseFeeWithParams(config, parent, p)
 	if header.BaseFee.Cmp(expectedBaseFee) != 0 {
 		return fmt.Errorf("invalid baseFee: have %s, want %s, parentBaseFee %s, parentGasUsed %d",
 			header.BaseFee, expectedBaseFee, parent.BaseFee, parent.GasUsed)
@@ -103,15 +154,20 @@ func (f eip1559Calculator) CurrentFees(chainConfig *chain.Config, db kv.Getter) 
 
 // CalcBaseFee calculates the basefee of the header.
 func CalcBaseFee(config *chain.Config, parent *types.Header) *uint256.Int {
+	return CalcBaseFeeWithParams(config, parent, DefaultBaseFeeParams(config, parent.Number.Uint64()))
+}
+
+// CalcBaseFeeWithParams is CalcBaseFee with explicit base fee parameters.
+func CalcBaseFeeWithParams(config *chain.Config, parent *types.Header, p BaseFeeParams) *uint256.Int {
 	// If the current block is the first EIP-1559 block, return the InitialBaseFee.
 	if !config.IsLondon(parent.Number.Uint64()) {
-		return uint256.NewInt(params.InitialBaseFee)
+		return new(uint256.Int).Set(p.InitialBaseFee)
 	}
 
 	var (
-		parentGasTarget          = parent.GasLimit / params.ElasticityMultiplier
+		parentGasTarget          = parent.GasLimit / p.ElasticityMultiplier
 		parentGasTargetU256      = uint256.NewInt(parentGasTarget)
-		baseFeeChangeDenominator = uint256.NewInt(getBaseFeeChangeDenominator(config.Bor, parent.Number.Uint64()))
+		baseFeeChangeDenominator = uint256.NewInt(p.BaseFeeChangeDenominator)
 	)
 	// If the parent gasUsed is the same as the target, the baseFee remains unchanged.
 	if parent.GasUsed == parentGasTarget {
@@ -126,7 +182,7 @@ func CalcBaseFee(config *chain.Config, parent *types.Header) *uint256.Int {
 		if baseFeeDelta.IsZero() {
 			baseFeeDelta.SetUint64(1)
 		}
-		return x.Add(parent.BaseFee, baseFeeDelta)
+		return applyMinBaseFee(x.Add(parent.BaseFee, baseFeeDelta), p.MinBaseFee)
 	} else {
 		// Otherwise if the parent block used less gas than its target, the baseFee should decrease.
 		gasUsedDelta := uint256.NewInt(parentGasTarget - parent.GasUsed)
@@ -136,10 +192,18 @@ func CalcBaseFee(config *chain.Config, parent *types.Header) *uint256.Int {
 
 		x, overflow := x.SubOverflow(parent.BaseFee, baseFeeDelta)
 		if overflow {
-			return new(uint256.Int)
+			return applyMinBaseFee(new(uint256.Int), p.MinBaseFee)
 		}
-		return x
+		return applyMinBaseFee(x, p.MinBaseFee)
 	}
+}
+
+// applyMinBaseFee raises baseFee to floor when a floor is set.
+func applyMinBaseFee(baseFee, floor *uint256.Int) *uint256.Int {
+	if floor != nil && baseFee.Lt(floor) {
+		return new(uint256.Int).Set(floor)
+	}
+	return baseFee
 }
 
 func getBaseFeeChangeDenominator(borConfig chain.BorConfig, number uint64) uint64 {

@@ -130,11 +130,26 @@ const (
 	// Introduced in Tangerine Whistle (Eip 150)
 	CreateBySelfdestructGas uint64 = 25000
 
-	BaseFeeChangeDenominator           = 8          // Bounds the amount the base fee can change between blocks.
-	BaseFeeChangeDenominatorPostDelhi  = 16         // Bounds the amount the base fee can change between blocks post delhi hard fork for polygon networks.
-	BaseFeeChangeDenominatorPostBhilai = 64         // Bounds the amount the base fee can change between blocks post bhilai hard fork for polygon networks.
-	ElasticityMultiplier               = 2          // Bounds the maximum gas limit an EIP-1559 block may have.
-	InitialBaseFee                     = 1000000000 // Initial base fee for EIP-1559 blocks.
+	// EIP-1559 parameters, set to BKC's KIP-1559 values to match geth's params.
+	//
+	// These are the values the London fork writes into StakeManagerStorage, after
+	// which the committee changes them on chain and the engine reads them back
+	// from the contract every block. They stay here because they are also what a
+	// block is priced with when there is nothing to read: the fork block itself,
+	// whose header must be computable from its parent's state and so cannot see
+	// the values that same block is about to write.
+	//
+	// They carry the upstream names on purpose. A second, BKC-specific set sat
+	// beside them for a while, which meant one set was live and the other was the
+	// fallback -- and the fallback was the Ethereum one, putting an elasticity of
+	// 2 on a chain that runs at 1 and doubling the gas limit at the fork.
+	BaseFeeChangeDenominator           = 100         // Bounds the base fee to roughly 1% of change per block.
+	BaseFeeChangeDenominatorPostDelhi  = 16          // Bounds the amount the base fee can change between blocks post delhi hard fork for polygon networks.
+	BaseFeeChangeDenominatorPostBhilai = 64          // Bounds the amount the base fee can change between blocks post bhilai hard fork for polygon networks.
+	ElasticityMultiplier               = 1           // Gas target equals the gas limit, leaving block capacity as it was before the fork.
+	InitialBaseFee                     = 30000000000 // 30 Gwei. Also the floor: the base fee never falls below it.
+	BurnRatio                          = 150         // 15.0%, in hundredths of a percent.
+	BurnCap                            = 0           // 0 means burning is uncapped.
 
 	MaxCodeSize              = 24576           // Maximum bytecode to permit for a contract
 	MaxCodeSizePostAhmedabad = 32768           // Maximum bytecode to permit for a contract post Ahmedabad hard fork (bor / polygon pos) (32KB)
