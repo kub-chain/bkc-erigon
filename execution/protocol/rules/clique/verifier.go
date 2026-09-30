@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/erigontech/erigon/common"
+	"github.com/erigontech/erigon/common/empty"
 	"github.com/erigontech/erigon/common/length"
 	"github.com/erigontech/erigon/execution/protocol/misc"
 	"github.com/erigontech/erigon/execution/protocol/rules"
@@ -121,17 +122,39 @@ func (c *Clique) verifyHeader(chain rules.ChainHeaderReader, header *types.Heade
 		return fmt.Errorf("invalid gasLimit: have %v, max %v", header.GasLimit, maxGasLimit)
 	}
 
-	// For Shanghai+London blocks, geth (PoA Clique) sets WithdrawalsHash to the
-	// empty-trie root even though there are no real beacon withdrawals.
-	// Accept any non-nil value; pre-Shanghai blocks must have no WithdrawalsHash.
+	// Post-merge header fields, as geth's clique verifyHeader checks them. Clique runs
+	// without a beacon consensus layer, so every CL-sourced field must carry its
+	// deterministic empty value once its fork is active, and be nil before it. BKC
+	// has no blobs: blob gas used and excess blob gas are always zero.
 	if c.ChainConfig.IsShanghai(number, header.Time) {
 		if header.WithdrawalsHash == nil {
-			return fmt.Errorf("missing withdrawals hash post-Shanghai at block %d", header.Number)
+			return fmt.Errorf("missing withdrawals hash post-Shanghai at block %d", number)
 		}
-	} else {
-		if header.WithdrawalsHash != nil {
-			return rules.ErrUnexpectedWithdrawals
+		if *header.WithdrawalsHash != empty.WithdrawalsHash {
+			return fmt.Errorf("invalid withdrawalsHash: have %x, expected empty %x", *header.WithdrawalsHash, empty.WithdrawalsHash)
 		}
+	} else if header.WithdrawalsHash != nil {
+		return rules.ErrUnexpectedWithdrawals
+	}
+	if c.ChainConfig.IsCancun(number, header.Time) {
+		if header.BlobGasUsed == nil || *header.BlobGasUsed != 0 {
+			return fmt.Errorf("invalid blobGasUsed at block %d: expected 0 on clique", number)
+		}
+		if header.ExcessBlobGas == nil || *header.ExcessBlobGas != 0 {
+			return fmt.Errorf("invalid excessBlobGas at block %d: expected 0 on clique", number)
+		}
+		if header.ParentBeaconBlockRoot == nil || *header.ParentBeaconBlockRoot != (common.Hash{}) {
+			return fmt.Errorf("invalid parentBeaconRoot at block %d: expected zero hash on clique", number)
+		}
+	} else if header.BlobGasUsed != nil || header.ExcessBlobGas != nil || header.ParentBeaconBlockRoot != nil {
+		return fmt.Errorf("unexpected Cancun header fields pre-Cancun at block %d", number)
+	}
+	if c.ChainConfig.IsPrague(number, header.Time) {
+		if header.RequestsHash == nil || *header.RequestsHash != empty.RequestsHash {
+			return fmt.Errorf("invalid requestsHash at block %d: expected empty %x on clique", number, empty.RequestsHash)
+		}
+	} else if header.RequestsHash != nil {
+		return fmt.Errorf("unexpected requestsHash pre-Prague at block %d", number)
 	}
 
 	// All basic checks passed, verify cascading fields
