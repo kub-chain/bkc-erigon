@@ -1,0 +1,147 @@
+// Copyright 2026 The Erigon Authors
+// This file is part of Erigon.
+//
+// Erigon is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Lesser General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// Erigon is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public License
+// along with Erigon. If not, see <http://www.gnu.org/licenses/>.
+
+package clique
+
+import (
+	"math/big"
+
+	"github.com/holiman/uint256"
+
+	"github.com/erigontech/erigon/common"
+	"github.com/erigontech/erigon/common/crypto"
+	"github.com/erigontech/erigon/execution/protocol/misc"
+	"github.com/erigontech/erigon/execution/protocol/rules"
+	"github.com/erigontech/erigon/execution/state"
+	"github.com/erigontech/erigon/execution/types"
+)
+
+// KIP-1559 view selectors on StakeManagerV4.
+var (
+	selGetActiveElasticityMultiplier     = crypto.Keccak256([]byte("getActiveElasticityMultiplier()"))[:4]
+	selGetActiveBaseFee                  = crypto.Keccak256([]byte("getActiveBaseFee()"))[:4]
+	selGetActiveBaseFeeChangeDenominator = crypto.Keccak256([]byte("getActiveBaseFeeChangeDenominator()"))[:4]
+)
+
+// kip1559Read holds the raw KIP-1559 values StakeManager returned. A nil field
+// means the call failed or returned zero, which geth treats as "use the default"
+// for the current block but as "unknown" when it is the previous elasticity.
+type kip1559Read struct {
+	elasticity *big.Int
+	baseFee    *big.Int
+	denom      *big.Int
+}
+
+// Which state geth prices a block with.
+//
+// geth's verifyCascadingFields calls GetActive*(ctx, parent, ...) for block N,
+// and the contract client runs that eth_call at header.ParentHash -- so at the
+// post-state of N-2, with N-2 as the EVM block context. The previous
+// elasticity comes from GetActive*(ctx, grandparent), i.e. the post-state of
+// N-3.
+//
+// A header verifier here has no state at all, but Initialize of block B runs on
+// the post-state of B-1. So Initialize(B) performs exactly the reads geth will
+// use to verify B+1, and records them under B's hash. Verifying N then looks up
+// the read recorded under N-1 and the previous elasticity under N-2.
+//
+// The record only exists for blocks this node executed. After a restart, or
+// while the header stage runs ahead of execution during bulk sync, it is
+// missing, and the verifier falls back to the state-free checks rather than
+// guess: guessing is what geth's 6a5682b58 shows splits the chain.
+//
+// StakeManager is taken from snapshot(B), which is the snapshot geth uses when
+// verifying B+1. The previous elasticity recorded under N-2 used snapshot(N-2)
+// where geth uses snapshot(N-1); the two only differ if header N-1 announces a
+// new StakeManager address.
+
+// recordKIP1559Params performs the KIP-1559 reads for the block after header and
+// stores them under header's hash. st must be the block-begin state of header,
+// i.e. the post-state of its parent.
+func (c *Clique) recordKIP1559Params(chain rules.ChainHeaderReader, header *types.Header, st *state.IntraBlockState, syscall rules.SysCallCustom) {
+	number := header.Number.Uint64()
+	// Only blocks whose record a London header will consume: verifying N reads the
+	// records under N-1 and N-2.
+	if c.ChainConfig.LondonBlock == nil || number+2 < c.ChainConfig.LondonBlock.Uint64() || number == 0 {
+		return
+	}
+	hash := header.Hash()
+	if _, ok := c.kip1559ParamsCache.Peek(hash); ok {
+		return
+	}
+	parent := chain.GetHeader(header.ParentHash, number-1)
+	if parent == nil {
+		c.logger.Debug("[Clique] KIP-1559: parent not found, not recording", "number", number)
+		return
+	}
+	snap, err := c.Snapshot(chain, number, hash, []*types.Header{header})
+	if err != nil {
+		c.logger.Debug("[Clique] KIP-1559: snapshot failed, not recording", "number", number, "err", err)
+		return
+	}
+
+	var read kip1559Read
+	if stakeManager := snap.SystemContracts.StakeManager; stakeManager != (common.Address{}) {
+		read.elasticity = readPositive(syscall, stakeManager, selGetActiveElasticityMultiplier, st, parent)
+		read.baseFee = readPositive(syscall, stakeManager, selGetActiveBaseFee, st, parent)
+		read.denom = readPositive(syscall, stakeManager, selGetActiveBaseFeeChangeDenominator, st, parent)
+	}
+	c.kip1559ParamsCache.Add(hash, read)
+}
+
+// readPositive returns the view's result, or nil when the call failed or returned
+// zero. A revert is deterministic -- before London the method does not exist --
+// and geth's err == nil && Sign() > 0 guards treat both cases the same way.
+func readPositive(syscall rules.SysCallCustom, contract common.Address, selector []byte, st *state.IntraBlockState, header *types.Header) *big.Int {
+	v, err := cliqueReadBigInt(syscall, contract, selector, st, header)
+	if err != nil || v.Sign() <= 0 {
+		return nil
+	}
+	return v
+}
+
+// kip1559Params returns the parameters geth verifies the child of parent with.
+// ok is false when this node did not record them. prevKnown is false when the
+// previous elasticity is unknown, in which case the gas limit cannot be checked
+// across a governance change of the elasticity.
+func (c *Clique) kip1559Params(parent *types.Header) (p misc.BaseFeeParams, prevKnown bool, ok bool) {
+	read, ok := c.kip1559ParamsCache.Get(parent.Hash())
+	if !ok {
+		return misc.BaseFeeParams{}, false, false
+	}
+	p = misc.DefaultBaseFeeParams(c.ChainConfig, parent.Number.Uint64())
+	if read.elasticity != nil {
+		p.ElasticityMultiplier = read.elasticity.Uint64()
+	}
+	if read.baseFee != nil {
+		fee, overflow := uint256.FromBig(read.baseFee)
+		if !overflow {
+			// geth uses the one value both as the base fee of the fork block and as
+			// the floor afterwards.
+			p.InitialBaseFee = fee
+			p.MinBaseFee = fee
+		}
+	}
+	if read.denom != nil {
+		p.BaseFeeChangeDenominator = read.denom.Uint64()
+	}
+
+	prev, prevKnown := c.kip1559ParamsCache.Get(parent.ParentHash)
+	if prevKnown && prev.elasticity != nil {
+		p.PrevElasticityMultiplier = prev.elasticity.Uint64()
+	}
+	return p, prevKnown, true
+}

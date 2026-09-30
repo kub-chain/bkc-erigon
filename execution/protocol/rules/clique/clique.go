@@ -47,6 +47,7 @@ import (
 	"github.com/erigontech/erigon/execution/protocol/rules/clique/hardfork"
 	"github.com/erigontech/erigon/execution/protocol/rules/clique/hardfork/basel"
 	"github.com/erigontech/erigon/execution/protocol/rules/clique/hardfork/lausanne"
+	"github.com/erigontech/erigon/execution/protocol/rules/clique/hardfork/london"
 	"github.com/erigontech/erigon/execution/rlp"
 	"github.com/erigontech/erigon/execution/state"
 	"github.com/erigontech/erigon/execution/tracing"
@@ -154,6 +155,9 @@ type Clique struct {
 	baselValidatorId   uint64
 	baselSuperNodeAddr common.Address
 
+	// KIP-1559 parameters read in Initialize(B), keyed by B's hash; see kip1559.go.
+	kip1559ParamsCache *lru.ARCCache[common.Hash, kip1559Read]
+
 	FakeDiff bool // Skip difficulty verifications
 
 	proposals map[common.Address]bool // pending governance votes
@@ -170,18 +174,20 @@ func New(cfg *chain.Config, cliqueDB kv.RwDB, logger log.Logger) *Clique {
 
 	recents, _ := lru.NewARC[common.Hash, *Snapshot](128)
 	signatures, _ := lru.NewARC[common.Hash, common.Address](4096)
+	kip1559ParamsCache, _ := lru.NewARC[common.Hash, kip1559Read](1024)
 
 	exitCh := make(chan struct{})
 
 	c := &Clique{
-		ChainConfig: cfg,
-		config:      &conf,
-		DB:          cliqueDB,
-		recents:     recents,
-		signatures:  signatures,
-		exitCh:      exitCh,
-		logger:      logger,
-		proposals:   make(map[common.Address]bool),
+		ChainConfig:        cfg,
+		config:             &conf,
+		DB:                 cliqueDB,
+		recents:            recents,
+		signatures:         signatures,
+		kip1559ParamsCache: kip1559ParamsCache,
+		exitCh:             exitCh,
+		logger:             logger,
+		proposals:          make(map[common.Address]bool),
 	}
 
 	// Warm the cache
@@ -413,10 +419,26 @@ func (c *Clique) Initialize(config *chain.Config, chain rules.ChainHeaderReader,
 
 	number := header.Number.Uint64()
 
+	// Read before any fork below rewrites the state: these reads must see the
+	// parent's post-state, exactly what geth's eth_call sees.
+	c.recordKIP1559Params(chain, header, st, syscall)
+
 	// Lausanne hardfork: storage rewrite at exactly the fork block
 	if config.LausanneBlock != nil && config.IsLausanne(number) && number == *config.LausanneBlock {
 		if err := c.applyLausanneHardfork(chain, header, st, syscall); err != nil {
 			return fmt.Errorf("Lausanne hardfork: %w", err)
+		}
+	}
+
+	// London (KIP-1559) hardfork: StakeManagerV4 + StakeManagerStorageV4 at exactly
+	// the fork block. geth installs them in Finalize, after the user transactions and
+	// before the system transactions; installing at block begin, as Lausanne and
+	// Basel do here, only differs if a user transaction in the fork block itself
+	// calls either contract. The initKIP1559 system transaction that seeds the
+	// parameters is part of the block body and needs no engine support on import.
+	if config.LondonBlock != nil && number == config.LondonBlock.Uint64() && config.IsChaophraya(number) {
+		if err := c.applyLondonHardfork(chain, header, st, syscall); err != nil {
+			return fmt.Errorf("London hardfork: %w", err)
 		}
 	}
 
@@ -890,6 +912,67 @@ func (c *Clique) applyBaselHardfork(chain rules.ChainHeaderReader, header *types
 	c.logger.Info("[Clique] Basel hardfork applied", "block", number,
 		"nextValidatorId", nextValidatorId, "superNode", superNodeAddr.Hex())
 	return nextValidatorId, superNodeAddr, nil
+}
+
+// applyLondonHardfork installs the KIP-1559 contracts: StakeManagerV4 and
+// StakeManagerStorageV4, both upgraded in place at their current addresses.
+//
+// The two are one unit -- StakeManagerStorageV4 appends the KIP-1559 slots and
+// only StakeManagerV4 can write them -- so a missing address is an error rather
+// than a skipped install, matching geth's londonUpgradeContext. Unlike the older
+// forks, London writes the nonce: a contract this fork creates gets the genesis
+// nonce of 1, one that already exists keeps the nonce it has reached.
+func (c *Clique) applyLondonHardfork(chain rules.ChainHeaderReader, header *types.Header, st *state.IntraBlockState, syscall rules.SysCallCustom) error {
+	number := header.Number.Uint64()
+
+	snap, err := c.Snapshot(chain, number-1, header.ParentHash, nil)
+	if err != nil {
+		return fmt.Errorf("London: get parent snapshot: %w", err)
+	}
+	stakeManager := snap.SystemContracts.StakeManager
+	// Same ChaophrayaBangkok V1/V2 selection as Lausanne and Basel.
+	validatorContract := c.config.ValidatorContract
+	if c.ChainConfig.IsChaophrayaBangkok(number) {
+		validatorContract = c.config.ValidatorContractV2
+	}
+	selStakeManagerStorage := crypto.Keccak256([]byte("stakeManagerStorage()"))[:4]
+	stakeManagerStorage, err := cliqueReadAddr(syscall, validatorContract, selStakeManagerStorage, st, header)
+	if err != nil {
+		return fmt.Errorf("London: stakeManagerStorage: %w", err)
+	}
+	if stakeManager == (common.Address{}) {
+		return fmt.Errorf("London: StakeManager address is zero at block %d", number)
+	}
+	if stakeManagerStorage == (common.Address{}) {
+		return fmt.Errorf("London: StakeManagerStorage address is zero at block %d", number)
+	}
+
+	instr := hardfork.HardForkInstruction{
+		Name:    "London",
+		Storage: map[common.Address]map[common.Hash]common.Hash{},
+		Code: map[common.Address][]byte{
+			stakeManager:        london.StakeManagerV4ByteCode,
+			stakeManagerStorage: london.StakeManagerStorageV4ByteCode,
+		},
+	}
+	if err := hardfork.ApplyHardfork(st, instr); err != nil {
+		return fmt.Errorf("London: apply: %w", err)
+	}
+	for _, addr := range []common.Address{stakeManager, stakeManagerStorage} {
+		a := accounts.InternAddress(addr)
+		nonce, err := st.GetNonce(a)
+		if err != nil {
+			return fmt.Errorf("London: nonce of %s: %w", addr, err)
+		}
+		if nonce == 0 {
+			if err := st.SetNonce(a, 1); err != nil {
+				return fmt.Errorf("London: set nonce of %s: %w", addr, err)
+			}
+		}
+	}
+	c.logger.Info("[Clique] London hardfork applied", "block", number,
+		"stakeManager", stakeManager, "stakeManagerStorage", stakeManagerStorage)
+	return nil
 }
 
 // cliqueReadAddr calls a no-arg view function and returns the address result.
