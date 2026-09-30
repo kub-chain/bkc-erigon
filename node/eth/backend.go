@@ -1220,7 +1220,12 @@ func (s *Ethereum) Init(stack *node.Node, config *ethconfig.Config, chainConfig 
 		})
 	}
 
-	if chainConfig.Bor == nil || config.PolygonPosSingleSlotFinality {
+	// Clique (BKC) seals its own blocks and has no consensus client, so the Engine
+	// API (authrpc: engine_newPayload/forkchoiceUpdated/getPayload/getBlobs...) has
+	// nothing to serve there. Do not start it.
+	if chainConfig.Clique != nil {
+		s.logger.Info("[EngineServer] disabled on clique chain")
+	} else if chainConfig.Bor == nil || config.PolygonPosSingleSlotFinality {
 		s.bgComponentsEg.Go(func() error {
 			defer s.logger.Debug("[EngineServer] goroutine terminated")
 			err := s.engineBackendRPC.Start(ctx, &httpRpcCfg, s.chainDB, s.blockReader, s.rpcFilters, s.rpcDaemonStateCache, s.engine, s.ethRpcClient, s.miningRpcClient)
