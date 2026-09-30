@@ -191,6 +191,16 @@ func (api *APIImpl) FeeHistory(ctx context.Context, blockCount rpc.DecimalOrHex,
 			results.BaseFee[i] = (*hexutil.Big)(v.ToBig())
 		}
 	}
+	// Clique (BKC) has no blobs: its headers carry zero blob fields by rule, so
+	// report the blob fee market as absent rather than a meaningless 1 wei / 0%.
+	// Matches geth's eth_feeHistory on clique.
+	config, err := api.chainConfig(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if noBlobs(config) {
+		return results, nil
+	}
 	if blobBaseFee != nil {
 		results.BlobBaseFee = make([]*hexutil.Big, len(blobBaseFee))
 		for i, v := range blobBaseFee {
@@ -203,7 +213,14 @@ func (api *APIImpl) FeeHistory(ctx context.Context, blockCount rpc.DecimalOrHex,
 	return results, nil
 }
 
-// BlobBaseFee returns the base fee for blob gas at the current head.
+// noBlobs reports whether the chain has no blob fee market. Clique (BKC) headers
+// must carry zero blob fields, so blob transactions can never be included.
+func noBlobs(config *chain.Config) bool {
+	return config.Clique != nil
+}
+
+// BlobBaseFee returns the base fee for blob gas at the current head, or nil on a
+// chain without blobs (clique).
 func (api *APIImpl) BlobBaseFee(ctx context.Context) (*hexutil.Big, error) {
 	// read current header
 	tx, err := api.db.BeginTemporalRo(ctx)
@@ -211,15 +228,15 @@ func (api *APIImpl) BlobBaseFee(ctx context.Context) (*hexutil.Big, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	header := rawdb.ReadCurrentHeader(tx)
-	if header == nil || header.ExcessBlobGas == nil {
-		return (*hexutil.Big)(common.Big0), nil
-	}
 	config, err := api.BaseAPI.chainConfig(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
-	if config == nil {
+	if config != nil && noBlobs(config) {
+		return nil, nil // no blob fee market on clique; matches geth
+	}
+	header := rawdb.ReadCurrentHeader(tx)
+	if header == nil || header.ExcessBlobGas == nil || config == nil {
 		return (*hexutil.Big)(common.Big0), nil
 	}
 	nextBlockTime := header.Time + config.SecondsPerSlot()
