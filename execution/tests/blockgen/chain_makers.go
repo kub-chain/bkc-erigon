@@ -463,7 +463,7 @@ func GenerateChain(config *chain.Config, parent *types.Block, engine rules.Engin
 				txNumIncrement()
 			},
 		}
-		if chainreader.Config().IsShanghai(parent.Time()) {
+		if chainreader.Config().IsShanghai(parent.NumberU64(), parent.Time()) {
 			b.withdrawals = []*types.Withdrawal{}
 		}
 		if chainreader.Config().IsAmsterdam(parent.Time()) {
@@ -480,7 +480,7 @@ func GenerateChain(config *chain.Config, parent *types.Block, engine rules.Engin
 		}
 		// Set ParentBeaconBlockRoot for Cancun+ blocks before InitializeBlockExecution
 		// so that EIP-4788 can store it during initialization.
-		if config.IsCancun(b.header.Time) {
+		if config.IsCancun(b.header.Number.Uint64(), b.header.Time) {
 			var beaconBlockRoot common.Hash
 			if _, err := rand.Read(beaconBlockRoot[:]); err != nil {
 				return nil, nil, nil, fmt.Errorf("can't create beacon block root: %w", err)
@@ -556,7 +556,7 @@ func GenerateChain(config *chain.Config, parent *types.Block, engine rules.Engin
 				return nil, nil, nil, fmt.Errorf("call to CommitBlock to stateWriter: %w", err)
 			}
 
-			if config.IsPrague(b.header.Time) {
+			if config.IsPrague(b.header.Number.Uint64(), b.header.Time) {
 				b.header.RequestsHash = requests.Hash()
 			}
 

@@ -123,7 +123,7 @@ func (c *Clique) verifyHeader(chain rules.ChainHeaderReader, header *types.Heade
 	// For Shanghai+London blocks, geth (PoA Clique) sets WithdrawalsHash to the
 	// empty-trie root even though there are no real beacon withdrawals.
 	// Accept any non-nil value; pre-Shanghai blocks must have no WithdrawalsHash.
-	if c.ChainConfig.IsShanghai(header.Time) && c.ChainConfig.IsLondon(header.Number.Uint64()) {
+	if c.ChainConfig.IsShanghai(number, header.Time) {
 		if header.WithdrawalsHash == nil {
 			return fmt.Errorf("missing withdrawals hash post-Shanghai at block %d", header.Number)
 		}

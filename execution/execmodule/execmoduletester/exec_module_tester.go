@@ -497,7 +497,7 @@ func New(tb testing.TB, opts ...Option) *ExecModuleTester {
 	// Deploy Prague system contracts (EIP-7002, EIP-7251) when Prague is active.
 	// These are required for the Merge engine's FinalizeAndAssemble to process
 	// withdrawal and consolidation requests.
-	if gspec.Config.IsPrague(0) {
+	if gspec.Config.IsPrague(0, 0) {
 		if err := blockgen.InitPraguePreDeploys(mock.DB, mock.Log); err != nil {
 			if tb != nil {
 				tb.Fatal(err)

@@ -177,18 +177,28 @@ func (e *EngineServer) Start(
 	return eg.Wait()
 }
 
+// postMergeNum is a block number at which London is active. The Engine API only
+// runs on post-merge chains, where London activated long before any timestamp
+// fork, so its fork checks depend on the payload timestamp alone.
+func (s *EngineServer) postMergeNum() uint64 {
+	if s.config.LondonBlock != nil {
+		return s.config.LondonBlock.Uint64()
+	}
+	return 0
+}
+
 func (s *EngineServer) checkWithdrawalsPresence(time uint64, withdrawals types.Withdrawals) error {
 	if s.isWithdrawalsPresenceValid(time, withdrawals) {
 		return nil
 	}
-	if !s.config.IsShanghai(time) {
+	if !s.config.IsShanghai(s.postMergeNum(), time) {
 		return &rpc.InvalidParamsError{Message: "withdrawals before Shanghai"}
 	}
 	return &rpc.InvalidParamsError{Message: "missing withdrawals list"}
 }
 
 func (s *EngineServer) isWithdrawalsPresenceValid(time uint64, withdrawals types.Withdrawals) bool {
-	if !s.config.IsShanghai(time) {
+	if !s.config.IsShanghai(s.postMergeNum(), time) {
 		return withdrawals == nil
 	}
 	return withdrawals != nil
@@ -338,10 +348,10 @@ func (s *EngineServer) newPayload(ctx context.Context, req *engine_types.Executi
 
 	log.Debug(fmt.Sprintf("bal from header: %s", blockAccessList.DebugString()))
 
-	if (!s.config.IsCancun(header.Time) && version >= clparams.DenebVersion) ||
-		(s.config.IsCancun(header.Time) && version < clparams.DenebVersion) ||
-		(!s.config.IsPrague(header.Time) && version >= clparams.ElectraVersion) ||
-		(s.config.IsPrague(header.Time) && version < clparams.ElectraVersion) || // osaka has no new newPayload method
+	if (!s.config.IsCancun(header.Number.Uint64(), header.Time) && version >= clparams.DenebVersion) ||
+		(s.config.IsCancun(header.Number.Uint64(), header.Time) && version < clparams.DenebVersion) ||
+		(!s.config.IsPrague(header.Number.Uint64(), header.Time) && version >= clparams.ElectraVersion) ||
+		(s.config.IsPrague(header.Number.Uint64(), header.Time) && version < clparams.ElectraVersion) || // osaka has no new newPayload method
 		(!s.config.IsAmsterdam(header.Time) && version >= clparams.GloasVersion) ||
 		(s.config.IsAmsterdam(header.Time) && version < clparams.GloasVersion) {
 		return nil, &rpc.UnsupportedForkError{Message: "Unsupported fork"}
@@ -623,12 +633,12 @@ func (s *EngineServer) getPayload(ctx context.Context, payloadId uint64, version
 	}
 
 	ts := data.ExecutionPayload.Timestamp
-	if (!s.config.IsCancun(ts) && version >= clparams.DenebVersion) ||
-		(s.config.IsCancun(ts) && version < clparams.DenebVersion) ||
-		(!s.config.IsPrague(ts) && version >= clparams.ElectraVersion) ||
-		(s.config.IsPrague(ts) && version < clparams.ElectraVersion) ||
-		(!s.config.IsOsaka(ts) && version >= clparams.FuluVersion) ||
-		(s.config.IsOsaka(ts) && version < clparams.FuluVersion) ||
+	if (!s.config.IsCancun(s.postMergeNum(), ts) && version >= clparams.DenebVersion) ||
+		(s.config.IsCancun(s.postMergeNum(), ts) && version < clparams.DenebVersion) ||
+		(!s.config.IsPrague(s.postMergeNum(), ts) && version >= clparams.ElectraVersion) ||
+		(s.config.IsPrague(s.postMergeNum(), ts) && version < clparams.ElectraVersion) ||
+		(!s.config.IsOsaka(s.postMergeNum(), ts) && version >= clparams.FuluVersion) ||
+		(s.config.IsOsaka(s.postMergeNum(), ts) && version < clparams.FuluVersion) ||
 		(!s.config.IsAmsterdam(ts) && version >= clparams.GloasVersion) ||
 		(s.config.IsAmsterdam(ts) && version < clparams.GloasVersion) {
 		return nil, &rpc.UnsupportedForkError{Message: "Unsupported fork"}
@@ -719,10 +729,10 @@ func (s *EngineServer) forkchoiceUpdated(ctx context.Context, forkchoiceState *e
 	}
 
 	timestamp := uint64(payloadAttributes.Timestamp)
-	if !s.config.IsCancun(timestamp) && version >= clparams.DenebVersion { // V3 before cancun
+	if !s.config.IsCancun(s.postMergeNum(), timestamp) && version >= clparams.DenebVersion { // V3 before cancun
 		return nil, &rpc.UnsupportedForkError{Message: "Unsupported fork"}
 	}
-	if s.config.IsCancun(timestamp) && version < clparams.DenebVersion { // Not V3 after cancun
+	if s.config.IsCancun(s.postMergeNum(), timestamp) && version < clparams.DenebVersion { // Not V3 after cancun
 		return nil, &rpc.UnsupportedForkError{Message: "Unsupported fork"}
 	}
 	if version >= clparams.CapellaVersion && !s.isWithdrawalsPresenceValid(timestamp, payloadAttributes.Withdrawals) {

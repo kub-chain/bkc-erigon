@@ -15,6 +15,7 @@ import (
 	"github.com/erigontech/erigon/node/gointerfaces/txpoolproto"
 	"github.com/erigontech/erigon/rpc"
 	"github.com/erigontech/erigon/rpc/filters"
+	"github.com/erigontech/erigon/rpc/rpchelper"
 )
 
 // SendRawTransaction implements eth_sendRawTransaction. Creates a new message call or contract creation for a previously signed transaction.
@@ -61,7 +62,11 @@ func (api *APIImpl) SendRawTransaction(ctx context.Context, encodedTx hexutil.By
 	// submit blob transactions. The node computes the cell proofs on their behalf.
 	// TODO: remove once ecosystem tooling fully supports wrapper_version=1.
 	txBytes := []byte(encodedTx)
-	if wrapper, ok := txn.(*types.BlobTxWrapper); ok && wrapper.WrapperVersion == 0 && cc.IsOsaka(uint64(time.Now().Unix())) {
+	latestNum, err := rpchelper.GetLatestBlockNumber(tx)
+	if err != nil {
+		return common.Hash{}, err
+	}
+	if wrapper, ok := txn.(*types.BlobTxWrapper); ok && wrapper.WrapperVersion == 0 && cc.IsOsaka(latestNum+1, uint64(time.Now().Unix())) {
 		converted, err := wrapper.ConvertToV1()
 		if err != nil {
 			return common.Hash{}, fmt.Errorf("blob sidecar v0→v1 conversion failed: %w", err)

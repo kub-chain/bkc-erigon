@@ -753,7 +753,7 @@ func (r RawBlock) EncodingSize() int {
 }
 
 func (r RawBlock) ValidateMaxRlpSize(chainConfig *chain.Config) error {
-	maxRlpSize := chainConfig.GetMaxRlpBlockSize(r.Header.Time)
+	maxRlpSize := chainConfig.GetMaxRlpBlockSize(r.Header.Number.Uint64(), r.Header.Time)
 	if maxRlpSize == math.MaxInt {
 		return nil
 	}

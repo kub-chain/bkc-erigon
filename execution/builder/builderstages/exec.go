@@ -209,7 +209,7 @@ func SpawnBuilderExecStage(ctx context0.Context, s *stagedsync.StageState, sd *e
 	// process execv3 - when we remove that this becomes redundant
 	header := block.HeaderNoCopy()
 
-	if execCfg.ChainConfig().IsPrague(header.Time) {
+	if execCfg.ChainConfig().IsPrague(header.Number.Uint64(), header.Time) {
 		hash := common.Hash{}
 		if len(current.Requests) > 0 {
 			hash = *current.Requests.Hash()
@@ -446,7 +446,7 @@ func filterBadTransactions(transactions []types.Transaction, chainID *uint256.In
 		// Make sure the sender is an EOA (EIP-3607)
 		if !account.IsEmptyCodeHash() && transaction.Type() != types.AccountAbstractionTxType {
 			isEoaCodeAllowed := false
-			if config.IsPrague(header.Time) || config.IsBhilai(header.Number.Uint64()) {
+			if config.IsPrague(header.Number.Uint64(), header.Time) || config.IsBhilai(header.Number.Uint64()) {
 				code, err := simStateReader.ReadAccountCode(senderAddress)
 				if err != nil {
 					return nil, err

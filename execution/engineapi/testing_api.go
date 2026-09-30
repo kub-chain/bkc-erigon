@@ -106,13 +106,13 @@ func (t *testingImpl) BuildBlockV1(
 	switch {
 	case t.server.config.IsAmsterdam(timestamp):
 		version = clparams.GloasVersion
-	case t.server.config.IsOsaka(timestamp):
+	case t.server.config.IsOsaka(t.server.postMergeNum(), timestamp):
 		version = clparams.FuluVersion
-	case t.server.config.IsPrague(timestamp):
+	case t.server.config.IsPrague(t.server.postMergeNum(), timestamp):
 		version = clparams.ElectraVersion
-	case t.server.config.IsCancun(timestamp):
+	case t.server.config.IsCancun(t.server.postMergeNum(), timestamp):
 		version = clparams.DenebVersion
-	case t.server.config.IsShanghai(timestamp):
+	case t.server.config.IsShanghai(t.server.postMergeNum(), timestamp):
 		version = clparams.CapellaVersion
 	}
 

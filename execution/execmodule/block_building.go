@@ -24,6 +24,7 @@ import (
 	"github.com/holiman/uint256"
 
 	"github.com/erigontech/erigon/common"
+	"github.com/erigontech/erigon/db/kv"
 	"github.com/erigontech/erigon/execution/builder"
 	"github.com/erigontech/erigon/execution/engineapi/engine_helpers"
 	"github.com/erigontech/erigon/execution/execmodule/moduleutil"
@@ -34,11 +35,11 @@ import (
 	"github.com/erigontech/erigon/rpc"
 )
 
-func (e *ExecModule) checkWithdrawalsPresence(time uint64, withdrawals []*types.Withdrawal) error {
-	if !e.config.IsShanghai(time) && withdrawals != nil {
+func (e *ExecModule) checkWithdrawalsPresence(num, time uint64, withdrawals []*types.Withdrawal) error {
+	if !e.config.IsShanghai(num, time) && withdrawals != nil {
 		return &rpc.InvalidParamsError{Message: "withdrawals before shanghai"}
 	}
-	if e.config.IsShanghai(time) && withdrawals == nil {
+	if e.config.IsShanghai(num, time) && withdrawals == nil {
 		return &rpc.InvalidParamsError{Message: "missing withdrawals list"}
 	}
 	return nil
@@ -71,7 +72,18 @@ func (e *ExecModule) AssembleBlock(ctx context.Context, req *executionproto.Asse
 		SlotNumber:            req.SlotNumber,
 	}
 
-	if err := e.checkWithdrawalsPresence(param.Timestamp, param.Withdrawals); err != nil {
+	// Timestamp forks also require London, so the check needs the new block's number.
+	var blockNum uint64
+	if err := e.db.View(ctx, func(tx kv.Tx) error {
+		parent, err := e.blockReader.HeaderByHash(ctx, tx, param.ParentHash)
+		if parent != nil {
+			blockNum = parent.Number.Uint64() + 1
+		}
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	if err := e.checkWithdrawalsPresence(blockNum, param.Timestamp, param.Withdrawals); err != nil {
 		return nil, err
 	}
 

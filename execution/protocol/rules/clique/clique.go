@@ -391,7 +391,7 @@ func (c *Clique) Prepare(chain rules.ChainHeaderReader, header *types.Header, ib
 	}
 
 	// Post-Shanghai: set WithdrawalsHash to non-nil for format compatibility.
-	if c.ChainConfig.IsShanghai(header.Time) {
+	if c.ChainConfig.IsShanghai(header.Number.Uint64(), header.Time) {
 		empty := common.Hash{}
 		header.WithdrawalsHash = &empty
 	}

@@ -346,8 +346,10 @@ func (c *Config) IsGrayGlacier(num uint64) bool {
 }
 
 // IsShanghai returns whether time is either equal to the Shanghai fork time or greater.
-func (c *Config) IsShanghai(time uint64) bool {
-	return isForked(c.ShanghaiTime, time)
+// Like geth, timestamp forks also require London: a chain that schedules London by
+// block (BKC) activates Shanghai at the London block if its time has already passed.
+func (c *Config) IsShanghai(num, time uint64) bool {
+	return c.IsLondon(num) && isForked(c.ShanghaiTime, time)
 }
 
 // IsAgra returns whether num is either equal to the Agra fork block or greater.
@@ -369,8 +371,9 @@ func (c *Config) IsBhilai(num uint64) bool {
 }
 
 // IsCancun returns whether time is either equal to the Cancun fork time or greater.
-func (c *Config) IsCancun(time uint64) bool {
-	return isForked(c.CancunTime, time)
+// Requires London, see IsShanghai.
+func (c *Config) IsCancun(num, time uint64) bool {
+	return c.IsLondon(num) && isForked(c.CancunTime, time)
 }
 
 // IsAmsterdam returns whether time is either equal to the Amsterdam fork time or greater.
@@ -379,13 +382,15 @@ func (c *Config) IsAmsterdam(time uint64) bool {
 }
 
 // IsPrague returns whether time is either equal to the Prague fork time or greater.
-func (c *Config) IsPrague(time uint64) bool {
-	return isForked(c.PragueTime, time)
+// Requires London, see IsShanghai.
+func (c *Config) IsPrague(num, time uint64) bool {
+	return c.IsLondon(num) && isForked(c.PragueTime, time)
 }
 
 // IsOsaka returns whether time is either equal to the Osaka fork time or greater.
-func (c *Config) IsOsaka(time uint64) bool {
-	return isForked(c.OsakaTime, time)
+// Requires London, see IsShanghai.
+func (c *Config) IsOsaka(num, time uint64) bool {
+	return c.IsLondon(num) && isForked(c.OsakaTime, time)
 }
 
 func (c *Config) GetBurntContract(num uint64) accounts.Address {
@@ -481,8 +486,8 @@ func (c *Config) GetBlobGasPriceUpdateFraction(time uint64) uint64 {
 	return 0
 }
 
-func (c *Config) GetMaxRlpBlockSize(time uint64) int {
-	if c.IsOsaka(time) {
+func (c *Config) GetMaxRlpBlockSize(num, time uint64) int {
+	if c.IsOsaka(num, time) {
 		return params.MaxRlpBlockSize
 	}
 	return math.MaxInt
@@ -498,12 +503,14 @@ func (c *Config) SecondsPerSlot() uint64 {
 	return 12 // Ethereum
 }
 
+// SystemContracts reports the system contracts of the fork scheduled at time (eth_config).
+// It describes the schedule, not a block, so it checks the fork times directly.
 func (c *Config) SystemContracts(time uint64) map[string]accounts.Address {
 	contracts := map[string]accounts.Address{}
-	if c.IsCancun(time) {
+	if isForked(c.CancunTime, time) {
 		contracts["BEACON_ROOTS_ADDRESS"] = params.BeaconRootsAddress
 	}
-	if c.IsPrague(time) {
+	if isForked(c.PragueTime, time) {
 		contracts["CONSOLIDATION_REQUEST_PREDEPLOY_ADDRESS"] = params.ConsolidationRequestAddress
 		contracts["DEPOSIT_CONTRACT_ADDRESS"] = accounts.InternAddress(c.DepositContract)
 		contracts["HISTORY_STORAGE_ADDRESS"] = params.HistoryStorageAddress

@@ -83,7 +83,7 @@ func (mb *AssembledBlock) AvailableRlpSpace(chainConfig *chain.Config, withAddit
 	blockSize += *mb.withdrawalsRlpSize
 	blockSize += mb.TxnsRlpSize(withAdditional...)
 	blockSize += rlp.ListPrefixLen(blockSize)
-	maxSize := chainConfig.GetMaxRlpBlockSize(mb.Header.Time)
+	maxSize := chainConfig.GetMaxRlpBlockSize(mb.Header.Number.Uint64(), mb.Header.Time)
 	return maxSize - blockSize
 }
 
