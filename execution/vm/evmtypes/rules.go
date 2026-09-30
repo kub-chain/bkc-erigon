@@ -59,5 +59,6 @@ func (bc *BlockContext) Rules(c *chain.Config) *chain.Rules {
 		IsChaophraya:       c.IsChaophraya(bc.BlockNumber),
 		IsLausanne:         c.IsLausanne(bc.BlockNumber),
 		IsBasel:            c.IsBasel(bc.BlockNumber),
+		IsZurich:           c.IsZurich(bc.BlockNumber),
 	}
 }

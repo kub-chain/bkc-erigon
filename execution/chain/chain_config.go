@@ -107,11 +107,12 @@ type Config struct {
 	DefaultBlockGasLimit *uint64 `json:"defaultBlockGasLimit,omitempty"`
 
 	// BKC (Bitkub Chain) custom hardforks
-	ErawanBlock            *uint64      `json:"erawanBlock,omitempty"`            // Erawan hardfork block number
-	ChaophrayaBlock        *uint64      `json:"chaophrayaBlock,omitempty"`        // Chaophraya hardfork block number (PoS transition)
-	ChaophrayaBangkokBlock *uint64      `json:"chaophrayaBangkokBlock,omitempty"` // Chaophraya-Bangkok sub-fork (switches to ValidatorContractV2)
-	LausanneBlock          *uint64      `json:"lausanneBlock,omitempty"`          // Lausanne hardfork block number
-	BaselBlock             *BaselConfig `json:"baselBlock,omitempty"`             // Basel hardfork config (nil = not scheduled)
+	ErawanBlock            *uint64       `json:"erawanBlock,omitempty"`            // Erawan hardfork block number
+	ChaophrayaBlock        *uint64       `json:"chaophrayaBlock,omitempty"`        // Chaophraya hardfork block number (PoS transition)
+	ChaophrayaBangkokBlock *uint64       `json:"chaophrayaBangkokBlock,omitempty"` // Chaophraya-Bangkok sub-fork (switches to ValidatorContractV2)
+	LausanneBlock          *uint64       `json:"lausanneBlock,omitempty"`          // Lausanne hardfork block number
+	BaselBlock             *BaselConfig  `json:"baselBlock,omitempty"`             // Basel hardfork config (nil = not scheduled)
+	ZurichBlock            *ZurichConfig `json:"zurichBlock,omitempty"`            // Zurich hardfork config: lowers the block period (nil = not scheduled)
 
 	// Various rules engines
 	Ethash *EthashConfig `json:"ethash,omitempty"`
@@ -721,6 +722,13 @@ type BaselConfig struct {
 	SuperNodeOwner common.Address `json:"superNodeOwner,omitempty"`
 }
 
+// ZurichConfig holds the configuration introduced by the Zurich hardfork. Basel
+// carries the period in force before Zurich, so Zurich needs its own.
+type ZurichConfig struct {
+	Block  *uint64 `json:"block,omitempty"`  // Block number where the fork activates
+	Period uint64  `json:"period,omitempty"` // Block period after the fork
+}
+
 // isForkedUint64 returns whether a fork scheduled at block s is active at the given head block.
 func isForkedUint64(s *uint64, head uint64) bool {
 	if s == nil {
@@ -751,8 +759,21 @@ func (c *Config) IsBasel(num uint64) bool {
 	return false
 }
 
-// CliqueBlockPeriod returns the block period for Clique, taking into account Basel's override.
+// IsZurich returns whether num has reached the Zurich hardfork block.
+func (c *Config) IsZurich(num uint64) bool {
+	if c.ZurichBlock != nil && c.ZurichBlock.Block != nil {
+		return isForkedUint64(c.ZurichBlock.Block, num)
+	}
+	return false
+}
+
+// CliqueBlockPeriod returns the block period for Clique. The newest activated
+// fork with a non-zero Period wins, Zurich before Basel; otherwise the Clique
+// period is used.
 func (c *Config) CliqueBlockPeriod(num uint64) uint64 {
+	if c.Clique != nil && c.IsZurich(num) && c.ZurichBlock.Period > 0 {
+		return c.ZurichBlock.Period
+	}
 	if c.Clique != nil && c.IsBasel(num) && c.BaselBlock != nil && c.BaselBlock.Period > 0 {
 		return c.BaselBlock.Period
 	}
@@ -796,6 +817,7 @@ type Rules struct {
 	IsAura                                            bool
 	IsClique                                          bool
 	IsErawan, IsChaophraya, IsLausanne, IsBasel       bool
+	IsZurich                                          bool
 }
 
 // isForked returns whether a fork scheduled at block s is active at the given head block.
