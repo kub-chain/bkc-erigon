@@ -43,6 +43,7 @@ import (
 	"github.com/erigontech/erigon/execution/chain"
 	"github.com/erigontech/erigon/execution/protocol"
 	"github.com/erigontech/erigon/execution/protocol/misc"
+	"github.com/erigontech/erigon/execution/protocol/params"
 	"github.com/erigontech/erigon/execution/protocol/rules"
 	"github.com/erigontech/erigon/execution/protocol/rules/clique/hardfork"
 	"github.com/erigontech/erigon/execution/protocol/rules/clique/hardfork/basel"
@@ -429,6 +430,13 @@ func (c *Clique) Initialize(config *chain.Config, chain rules.ChainHeaderReader,
 	// Read before any fork below rewrites the state: these reads must see the
 	// parent's post-state, exactly what geth's eth_call sees.
 	c.recordKIP1559Params(chain, header, st, syscall)
+
+	// Prague (EIP-2935): install the history contract on the boundary block, then
+	// store the parent hash every Prague block. Both at block begin, as geth's
+	// state_processor does: the first write happens on the fork block itself.
+	if err := c.applyPrague(config, chain, header, st); err != nil {
+		return fmt.Errorf("Prague: %w", err)
+	}
 
 	// Lausanne hardfork: storage rewrite at exactly the fork block
 	if config.LausanneBlock != nil && config.IsLausanne(number) && number == *config.LausanneBlock {
@@ -919,6 +927,48 @@ func (c *Clique) applyBaselHardfork(chain rules.ChainHeaderReader, header *types
 	c.logger.Info("[Clique] Basel hardfork applied", "block", number,
 		"nextValidatorId", nextValidatorId, "superNode", superNodeAddr.Hex())
 	return nextValidatorId, superNodeAddr, nil
+}
+
+// isPrague mirrors geth's ChainConfig.IsPrague, which also requires London.
+func isPrague(config *chain.Config, number, time uint64) bool {
+	return config.IsPrague(number, time)
+}
+
+// applyPrague installs the EIP-2935 history contract on the first Prague block
+// and writes the parent hash into it on every Prague block.
+//
+// genesis only carries the contract for a chain that starts on Prague. A BKC
+// chain that was already running when Prague is scheduled gets it here, as geth's
+// systemcontracts.ApplyUpgrades does. The boundary is "this block is Prague, its
+// parent was not": at a 1s period the timestamp can jump over the fork time.
+func (c *Clique) applyPrague(config *chain.Config, chain rules.ChainHeaderReader, header *types.Header, st *state.IntraBlockState) error {
+	number := header.Number.Uint64()
+	if config.PragueTime == nil || !isPrague(config, number, header.Time) {
+		return nil
+	}
+	if number > 0 {
+		parent := chain.GetHeader(header.ParentHash, number-1)
+		if parent == nil {
+			return fmt.Errorf("parent of block %d not found", number)
+		}
+		if !isPrague(config, number-1, parent.Time) {
+			if err := st.SetCode(params.HistoryStorageAddress, params.HistoryStorageCode); err != nil {
+				return fmt.Errorf("install history contract: %w", err)
+			}
+			nonce, err := st.GetNonce(params.HistoryStorageAddress)
+			if err != nil {
+				return err
+			}
+			// Genesis installs system contracts with nonce 1; match it.
+			if nonce == 0 {
+				if err := st.SetNonce(params.HistoryStorageAddress, 1); err != nil {
+					return err
+				}
+			}
+			c.logger.Info("[Clique] Prague: installed EIP-2935 history contract", "block", number)
+		}
+	}
+	return misc.StoreBlockHashesEip2935(header, st)
 }
 
 // applyLondonHardfork installs the KIP-1559 contracts: StakeManagerV4 and
