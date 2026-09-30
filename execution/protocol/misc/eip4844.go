@@ -63,9 +63,10 @@ func CalcExcessBlobGas(config *chain.Config, parent *types.Header, currentHeader
 	if parentExcessBlobGas+parentBlobGasUsed < targetBlobGas {
 		return 0
 	}
-	if config.IsOsaka(parent.Number.Uint64()+1, currentHeaderTime) {
+	// A chain can disable blobs with max=0 (BKC, where clique headers carry zero blob
+	// fields); there is then nothing for EIP-7918 to scale and it would divide by zero.
+	if max := config.GetMaxBlobsPerBlock(currentHeaderTime); max > 0 && config.IsOsaka(parent.Number.Uint64()+1, currentHeaderTime) {
 		// EIP-7918: Blob base fee bounded by execution cost
-		max := config.GetMaxBlobsPerBlock(currentHeaderTime)
 		refBlobBaseFee, err := GetBlobGasPrice(config, parentExcessBlobGas, currentHeaderTime)
 		if err != nil {
 			panic(err) // should never happen assuming the parent is valid

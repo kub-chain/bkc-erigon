@@ -20,9 +20,14 @@
 package misc
 
 import (
+	"math/big"
 	"testing"
 
 	"github.com/holiman/uint256"
+
+	"github.com/erigontech/erigon/execution/chain"
+	"github.com/erigontech/erigon/execution/protocol/params"
+	"github.com/erigontech/erigon/execution/types"
 )
 
 func TestFakeExponential(t *testing.T) {
@@ -58,5 +63,27 @@ func TestFakeExponential(t *testing.T) {
 		if tt.want != result.ToBig().Uint64() {
 			t.Errorf("got %v want %v", result, tt.want)
 		}
+	}
+}
+
+// TestCalcExcessBlobGasNoBlobs covers a chain that disables blobs with max=0
+// (BKC): the EIP-7918 branch post-Osaka must not divide by the zero max.
+func TestCalcExcessBlobGasNoBlobs(t *testing.T) {
+	cfg := copyConfig(chain.TestChainConfig)
+	cfg.LondonBlock = big.NewInt(0)
+	cfg.ShanghaiTime, cfg.CancunTime, cfg.PragueTime, cfg.OsakaTime = big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0)
+	noBlobs := &params.BlobConfig{Target: 0, Max: 0, BaseFeeUpdateFraction: 5007716}
+	cfg.BlobSchedule = map[string]*params.BlobConfig{"cancun": noBlobs, "prague": noBlobs, "osaka": noBlobs}
+
+	zero := uint64(0)
+	parent := &types.Header{
+		Number:        *uint256.NewInt(140),
+		Time:          1000,
+		BaseFee:       uint256.NewInt(params.InitialBaseFee),
+		ExcessBlobGas: &zero,
+		BlobGasUsed:   &zero,
+	}
+	if got := CalcExcessBlobGas(cfg, parent, parent.Time+1); got != 0 {
+		t.Fatalf("excess blob gas with blobs disabled: have %d, want 0", got)
 	}
 }
