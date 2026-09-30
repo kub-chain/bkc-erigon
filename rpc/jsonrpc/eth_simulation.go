@@ -476,7 +476,7 @@ func (s *simulator) simulateBlock(
 		// In non-validation mode base fee is set to 0 if not overridden to avoid an edge case in EVM where gasPrice < baseFee.
 		if header.BaseFee == nil {
 			if s.validation {
-				header.BaseFee = misc.CalcBaseFee(s.chainConfig, parent)
+				header.BaseFee = misc.CalcBaseFeeFor(ctx, s.chainConfig, s.engine, tx, s.blockReader, parent)
 			} else {
 				header.BaseFee = uint256.NewInt(0)
 			}

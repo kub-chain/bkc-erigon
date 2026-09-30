@@ -136,7 +136,7 @@ func (api *APIImpl) GetTransactionByHash(ctx context.Context, txnHash common.Has
 			return nil, nil
 		}
 
-		return newRPCPendingTransaction(txn, curHeader, chainConfig), nil
+		return newRPCPendingTransaction(txn, curHeader, api.nextBaseFee(ctx, tx, chainConfig, curHeader)), nil
 	}
 
 	// Transaction unknown, return as such

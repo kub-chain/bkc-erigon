@@ -252,7 +252,7 @@ func (api *APIImpl) BaseFee(ctx context.Context) (*hexutil.Big, error) {
 	if !config.IsLondon(header.Number.Uint64() + 1) {
 		return (*hexutil.Big)(common.Big0), nil
 	}
-	baseFee := misc.CalcBaseFee(config, header)
+	baseFee := api.nextBaseFee(ctx, tx, config, header)
 	return (*hexutil.Big)(baseFee.ToBig()), nil
 }
 
@@ -361,6 +361,12 @@ type GasPriceOracleBackend struct {
 
 func NewGasPriceOracleBackend(db kv.TemporalRoDB, tx kv.TemporalTx, baseApi *BaseAPI) *GasPriceOracleBackend {
 	return &GasPriceOracleBackend{db: db, tx: tx, baseApi: baseApi}
+}
+
+// NextBaseFee prices the child of parent with the engine's on-chain EIP-1559
+// parameters when it has any (BKC KIP-1559); see gasprice.NextBaseFeeBackend.
+func (b *GasPriceOracleBackend) NextBaseFee(ctx context.Context, parent *types.Header) *uint256.Int {
+	return b.baseApi.nextBaseFee(ctx, b.tx, b.ChainConfig(), parent)
 }
 
 func (b *GasPriceOracleBackend) Fork(ctx context.Context) (gasprice.OracleBackend, func(), error) {

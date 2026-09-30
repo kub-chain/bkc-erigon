@@ -136,12 +136,23 @@ func (s sortGasAndReward) Less(i, j int) bool {
 // processBlock takes a blockFees structure with the blockNumber, the header and optionally
 // the block field filled in, retrieves the block from the backend if not present yet and
 // fills in the rest of the fields.
-func (oracle *Oracle) processBlock(bf *blockFees, percentiles []float64, chainconfig *chain.Config) {
+// NextBaseFeeBackend is implemented by backends that price the next block with
+// the engine's on-chain EIP-1559 parameters (BKC KIP-1559) instead of the chain
+// defaults.
+type NextBaseFeeBackend interface {
+	NextBaseFee(ctx context.Context, parent *types.Header) *uint256.Int
+}
+
+func (oracle *Oracle) processBlock(ctx context.Context, backend OracleBackend, bf *blockFees, percentiles []float64, chainconfig *chain.Config) {
 	if bf.results.baseFee = bf.header.BaseFee; bf.results.baseFee == nil {
 		bf.results.baseFee = new(uint256.Int)
 	}
 	if chainconfig.IsLondon(bf.blockNumber + 1) {
-		bf.results.nextBaseFee = misc.CalcBaseFee(chainconfig, bf.header)
+		if nb, ok := backend.(NextBaseFeeBackend); ok {
+			bf.results.nextBaseFee = nb.NextBaseFee(ctx, bf.header)
+		} else {
+			bf.results.nextBaseFee = misc.CalcBaseFee(chainconfig, bf.header)
+		}
 	} else {
 		bf.results.nextBaseFee = new(uint256.Int)
 	}
@@ -408,7 +419,7 @@ func (oracle *Oracle) FeeHistory(ctx context.Context, blocks int, unresolvedLast
 					continue
 				}
 
-				oracle.processBlock(fees, rewardPercentiles, chainconfig)
+				oracle.processBlock(fetchCtx, localBackend, fees, rewardPercentiles, chainconfig)
 				if fees.err != nil {
 					return fees.err
 				}

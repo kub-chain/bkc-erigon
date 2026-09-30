@@ -20,6 +20,7 @@
 package misc
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/erigontech/erigon/common"
 	"github.com/erigontech/erigon/db/kv"
 	"github.com/erigontech/erigon/db/rawdb"
+	"github.com/erigontech/erigon/db/services"
 	"github.com/erigontech/erigon/execution/chain"
 	"github.com/erigontech/erigon/execution/protocol/params"
 	"github.com/erigontech/erigon/execution/types"
@@ -114,7 +116,17 @@ func VerifyEip1559HeaderWithParams(config *chain.Config, parent, header *types.H
 
 var Eip1559FeeCalculator eip1559Calculator
 
-type eip1559Calculator struct{}
+// NewEip1559FeeCalculator returns a txpool fee calculator that prices the pending
+// block with the engine's on-chain parameters when it has any (see
+// BaseFeeParamsSource). engine and blockReader may be nil.
+func NewEip1559FeeCalculator(engine any, blockReader services.FullBlockReader) eip1559Calculator {
+	return eip1559Calculator{engine: engine, blockReader: blockReader}
+}
+
+type eip1559Calculator struct {
+	engine      any
+	blockReader services.FullBlockReader
+}
 
 func (f eip1559Calculator) CurrentFees(chainConfig *chain.Config, db kv.Getter) (baseFee, blobFee, minBlobGasPrice, blockGasLimit uint64, err error) {
 	hash := rawdb.ReadHeadHeaderHash(db)
@@ -133,7 +145,8 @@ func (f eip1559Calculator) CurrentFees(chainConfig *chain.Config, db kv.Getter) 
 
 	if chainConfig != nil {
 		if currentHeader.BaseFee != nil {
-			baseFee = CalcBaseFee(chainConfig, currentHeader).Uint64()
+			tx, _ := db.(kv.TemporalTx) // nil: the engine only uses what it already recorded
+			baseFee = CalcBaseFeeFor(context.Background(), chainConfig, f.engine, tx, f.blockReader, currentHeader).Uint64()
 		}
 
 		if currentHeader.ExcessBlobGas != nil {
@@ -150,6 +163,29 @@ func (f eip1559Calculator) CurrentFees(chainConfig *chain.Config, db kv.Getter) 
 	minBlobGasPrice = chainConfig.GetMinBlobGasPrice()
 
 	return baseFee, blobFee, minBlobGasPrice, currentHeader.GasLimit, nil
+}
+
+// BaseFeeParamsSource is implemented by engines whose EIP-1559 parameters live in
+// contract state and can change on chain (BKC clique, KIP-1559). Callers pricing a
+// block outside execution (txpool, RPC, block building) use it through
+// CalcBaseFeeFor instead of the chain defaults.
+type BaseFeeParamsSource interface {
+	// NextBaseFeeParams returns the parameters the child of parent is priced with.
+	// tx and blockReader let the engine read contract state when it has no record
+	// of its own; either may be nil. ok is false when the parameters are unknown,
+	// and the chain defaults apply.
+	NextBaseFeeParams(ctx context.Context, tx kv.TemporalTx, blockReader services.FullBlockReader, parent *types.Header) (p BaseFeeParams, ok bool)
+}
+
+// CalcBaseFeeFor is CalcBaseFee priced with the engine's on-chain parameters when
+// the engine provides them (see BaseFeeParamsSource), else the chain defaults.
+func CalcBaseFeeFor(ctx context.Context, config *chain.Config, engine any, tx kv.TemporalTx, blockReader services.FullBlockReader, parent *types.Header) *uint256.Int {
+	if src, ok := engine.(BaseFeeParamsSource); ok && src != nil {
+		if p, ok := src.NextBaseFeeParams(ctx, tx, blockReader, parent); ok {
+			return CalcBaseFeeWithParams(config, parent, p)
+		}
+	}
+	return CalcBaseFee(config, parent)
 }
 
 // CalcBaseFee calculates the basefee of the header.

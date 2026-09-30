@@ -343,6 +343,18 @@ type Hook struct {
 	blockRangePublisher                 *execp2p.Publisher
 	lastAnnouncedBlockRangeLatestNumber uint64
 	lastAnnouncedBlockRangeTime         time.Time
+
+	// pricing the pending block with the engine's on-chain EIP-1559 parameters
+	// (BKC KIP-1559); both nil means chain defaults.
+	baseFeeEngine      any
+	baseFeeBlockReader services.FullBlockReader
+}
+
+// WithBaseFeeSource makes the hook price the pending block (sent to the txpool)
+// with the engine's on-chain EIP-1559 parameters when it has any.
+func (h *Hook) WithBaseFeeSource(engine any, blockReader services.FullBlockReader) *Hook {
+	h.baseFeeEngine, h.baseFeeBlockReader = engine, blockReader
+	return h
 }
 
 func NewHook(
@@ -460,7 +472,8 @@ func (h *Hook) sendNotifications(tx kv.Tx, finishStageBeforeSync, finishStageAft
 			h.notifications.Accumulator.StartChange(currentHeader, nil, false)
 		}
 
-		pendingBaseFee := misc.CalcBaseFee(h.chainConfig, currentHeader)
+		ttx, _ := tx.(kv.TemporalTx) // nil: the engine only uses what it already recorded
+		pendingBaseFee := misc.CalcBaseFeeFor(h.ctx, h.chainConfig, h.baseFeeEngine, ttx, h.baseFeeBlockReader, currentHeader)
 		pendingBlobFee := h.chainConfig.GetMinBlobGasPrice()
 		if currentHeader.ExcessBlobGas != nil {
 			nextBlockTime := currentHeader.Time + h.chainConfig.SecondsPerSlot()

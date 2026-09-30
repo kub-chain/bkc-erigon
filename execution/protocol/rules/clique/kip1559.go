@@ -17,16 +17,23 @@
 package clique
 
 import (
+	"context"
 	"math/big"
 
 	"github.com/holiman/uint256"
 
 	"github.com/erigontech/erigon/common"
 	"github.com/erigontech/erigon/common/crypto"
+	"github.com/erigontech/erigon/db/consensuschain"
+	"github.com/erigontech/erigon/db/kv"
+	"github.com/erigontech/erigon/db/services"
+	"github.com/erigontech/erigon/execution/protocol"
 	"github.com/erigontech/erigon/execution/protocol/misc"
 	"github.com/erigontech/erigon/execution/protocol/rules"
 	"github.com/erigontech/erigon/execution/state"
 	"github.com/erigontech/erigon/execution/types"
+	"github.com/erigontech/erigon/execution/types/accounts"
+	"github.com/erigontech/erigon/execution/vm"
 )
 
 // KIP-1559 view selectors on StakeManagerV4.
@@ -144,4 +151,56 @@ func (c *Clique) kip1559Params(parent *types.Header) (p misc.BaseFeeParams, prev
 		p.PrevElasticityMultiplier = prev.elasticity.Uint64()
 	}
 	return p, prevKnown, true
+}
+
+var _ misc.BaseFeeParamsSource = (*Clique)(nil)
+
+// NextBaseFeeParams implements misc.BaseFeeParamsSource: the KIP-1559 parameters
+// the child of parent is priced with, for pricing outside execution (txpool, RPC,
+// block building). The parameters are contract state and change with governance,
+// so they are never taken from the chain defaults when they can be read:
+//
+//   - the record Initialize(parent) made, when this node executed parent (cheap,
+//     always present at the tip);
+//   - otherwise the same reads made on demand against the block-begin state of
+//     parent, e.g. after a restart, in a standalone rpcdaemon, or for a block that
+//     fell out of the record cache. The result is recorded for the next caller.
+//
+// ok is false only when neither is possible (no state given, or history pruned).
+func (c *Clique) NextBaseFeeParams(ctx context.Context, tx kv.TemporalTx, blockReader services.FullBlockReader, parent *types.Header) (misc.BaseFeeParams, bool) {
+	if !misc.UsesKIP1559(c.ChainConfig) {
+		return misc.BaseFeeParams{}, false
+	}
+	if p, _, ok := c.kip1559Params(parent); ok {
+		return p, true
+	}
+	if tx == nil || blockReader == nil {
+		return misc.BaseFeeParams{}, false
+	}
+	if err := c.readKIP1559ParamsAt(ctx, tx, blockReader, parent); err != nil {
+		c.logger.Debug("[Clique] KIP-1559: on-demand read failed, using defaults", "number", parent.Number.Uint64(), "err", err)
+		return misc.BaseFeeParams{}, false
+	}
+	p, _, ok := c.kip1559Params(parent)
+	return p, ok
+}
+
+// readKIP1559ParamsAt makes the reads Initialize(header) would have made -- on the
+// post-state of header's parent, which is the state right before header's first
+// txNum -- and records them under header's hash.
+func (c *Clique) readKIP1559ParamsAt(ctx context.Context, tx kv.TemporalTx, blockReader services.FullBlockReader, header *types.Header) error {
+	minTxNum, err := blockReader.TxnumReader().Min(ctx, tx, header.Number.Uint64())
+	if err != nil {
+		return err
+	}
+	if minHistory := state.StateHistoryStartTxNum(tx); minTxNum < minHistory {
+		return state.PrunedError
+	}
+	st := state.New(state.NewHistoryReaderV3(tx, minTxNum))
+	syscall := func(contract accounts.Address, data []byte, ibs *state.IntraBlockState, h *types.Header, constCall bool) ([]byte, error) {
+		return protocol.SysCallContract(contract, data, c.ChainConfig, ibs, h, c, constCall, vm.Config{})
+	}
+	chain := consensuschain.NewReader(c.ChainConfig, tx, blockReader, c.logger)
+	c.recordKIP1559Params(chain, header, st, syscall)
+	return nil
 }

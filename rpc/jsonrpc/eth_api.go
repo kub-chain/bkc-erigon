@@ -477,17 +477,20 @@ func NewEthAPI(base *BaseAPI, db kv.TemporalRoDB, eth rpchelper.ApiBackend, txPo
 	}
 }
 
-// newRPCPendingTransaction returns a pending transaction that will serialize to the RPC representation
-func newRPCPendingTransaction(txn types.Transaction, current *types.Header, config *chain.Config) *ethapi.RPCTransaction {
-	var (
-		baseFee   *uint256.Int
-		blockTime = uint64(0)
-	)
+// nextBaseFee prices the child of parent, with the engine's on-chain EIP-1559
+// parameters when it has any (BKC KIP-1559), else the chain defaults.
+func (api *BaseAPI) nextBaseFee(ctx context.Context, tx kv.TemporalTx, config *chain.Config, parent *types.Header) *uint256.Int {
+	return misc.CalcBaseFeeFor(ctx, config, api.engine(), tx, api._blockReader, parent)
+}
+
+// newRPCPendingTransaction returns a pending transaction that will serialize to the RPC representation.
+// pendingBaseFee is the base fee of the block after current (nil when current is nil).
+func newRPCPendingTransaction(txn types.Transaction, current *types.Header, pendingBaseFee *uint256.Int) *ethapi.RPCTransaction {
+	blockTime := uint64(0)
 	if current != nil {
-		baseFee = misc.CalcBaseFee(config, current)
 		blockTime = current.Time
 	}
-	return ethapi.NewRPCTransaction(txn, common.Hash{}, blockTime, 0, 0, baseFee)
+	return ethapi.NewRPCTransaction(txn, common.Hash{}, blockTime, 0, 0, pendingBaseFee)
 }
 
 // newRPCRawTransactionFromBlockIndex returns the bytes of a transaction given a block and a transaction index.

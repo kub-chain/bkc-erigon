@@ -21,11 +21,12 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/holiman/uint256"
+
 	"github.com/erigontech/erigon/common"
 	"github.com/erigontech/erigon/common/hexutil"
 	"github.com/erigontech/erigon/db/kv"
 	"github.com/erigontech/erigon/db/rawdb"
-	"github.com/erigontech/erigon/execution/chain"
 	"github.com/erigontech/erigon/execution/types"
 	"github.com/erigontech/erigon/node/gointerfaces"
 	"github.com/erigontech/erigon/node/gointerfaces/txpoolproto"
@@ -54,10 +55,10 @@ func NewTxPoolAPI(base *BaseAPI, db kv.TemporalRoDB, pool txpoolproto.TxpoolClie
 	}
 }
 
-func flattenTxs(txs []types.Transaction, curHeader *types.Header, cc *chain.Config) map[string]*ethapi.RPCTransaction {
+func flattenTxs(txs []types.Transaction, curHeader *types.Header, pendingBaseFee *uint256.Int) map[string]*ethapi.RPCTransaction {
 	dump := make(map[string]*ethapi.RPCTransaction, len(txs))
 	for _, txn := range txs {
-		dump[strconv.FormatUint(txn.GetNonce(), 10)] = newRPCPendingTransaction(txn, curHeader, cc)
+		dump[strconv.FormatUint(txn.GetNonce(), 10)] = newRPCPendingTransaction(txn, curHeader, pendingBaseFee)
 	}
 	return dump
 }
@@ -113,20 +114,24 @@ func (api *TxPoolAPIImpl) Content(ctx context.Context) (map[string]map[string]ma
 	}
 
 	curHeader := rawdb.ReadCurrentHeader(tx)
+	var pendingBaseFee *uint256.Int
+	if curHeader != nil {
+		pendingBaseFee = api.nextBaseFee(ctx, tx, cc, curHeader)
+	}
 	if curHeader == nil {
 		return nil, nil
 	}
 	// Flatten the pending transactions
 	for account, txs := range pending {
-		content["pending"][account.Hex()] = flattenTxs(txs, curHeader, cc)
+		content["pending"][account.Hex()] = flattenTxs(txs, curHeader, pendingBaseFee)
 	}
 	// Flatten the baseFee transactions
 	for account, txs := range baseFee {
-		content["baseFee"][account.Hex()] = flattenTxs(txs, curHeader, cc)
+		content["baseFee"][account.Hex()] = flattenTxs(txs, curHeader, pendingBaseFee)
 	}
 	// Flatten the queued transactions
 	for account, txs := range queued {
-		content["queued"][account.Hex()] = flattenTxs(txs, curHeader, cc)
+		content["queued"][account.Hex()] = flattenTxs(txs, curHeader, pendingBaseFee)
 	}
 	return content, nil
 }
@@ -177,15 +182,19 @@ func (api *TxPoolAPIImpl) ContentFrom(ctx context.Context, addr common.Address) 
 	}
 
 	curHeader := rawdb.ReadCurrentHeader(tx)
+	var pendingBaseFee *uint256.Int
+	if curHeader != nil {
+		pendingBaseFee = api.nextBaseFee(ctx, tx, cc, curHeader)
+	}
 	if curHeader == nil {
 		return nil, nil
 	}
 	// Flatten the pending transactions
-	content["pending"] = flattenTxs(pending, curHeader, cc)
+	content["pending"] = flattenTxs(pending, curHeader, pendingBaseFee)
 	// Flatten the baseFee transactions
-	content["baseFee"] = flattenTxs(baseFee, curHeader, cc)
+	content["baseFee"] = flattenTxs(baseFee, curHeader, pendingBaseFee)
 	// Flatten the queued transactions
-	content["queued"] = flattenTxs(queued, curHeader, cc)
+	content["queued"] = flattenTxs(queued, curHeader, pendingBaseFee)
 	return content, nil
 }
 

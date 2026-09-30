@@ -234,6 +234,10 @@ func SpawnBuilderCreateBlockStage(s *stagedsync.StageState, sd *execctx.SharedDo
 	}
 
 	header := builder.MakeEmptyHeader(parent, cfg.chainConfig, timestamp, cfg.builder.BuilderConfig.GasLimit)
+	if header.BaseFee != nil {
+		// price with the engine's on-chain EIP-1559 parameters (BKC KIP-1559)
+		header.BaseFee = misc.CalcBaseFeeFor(context.Background(), cfg.chainConfig, cfg.engine, tx, cfg.blockReader, parent)
+	}
 	if err := misc.VerifyGaslimit(parent.GasLimit, header.GasLimit); err != nil {
 		logger.Warn("Failed to verify gas limit given by the validator, defaulting to parent gas limit", "err", err)
 		header.GasLimit = parent.GasLimit
