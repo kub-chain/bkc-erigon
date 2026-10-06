@@ -101,6 +101,16 @@ func (c *Clique) recordKIP1559Params(chain rules.ChainHeaderReader, header *type
 		read.baseFee = readPositive(syscall, stakeManager, selGetActiveBaseFee, st, header)
 		read.denom = readPositive(syscall, stakeManager, selGetActiveBaseFeeChangeDenominator, st, header)
 	}
+	// From the London block on, StakeManager always has the KIP-1559 params, so a
+	// missing value is a read that failed, not a default. Caching it would make the
+	// verifier price the next block with the chain defaults and reject a valid
+	// header until restart; leave the record out so the check falls back to the
+	// state-free one, and a later read can fill it in.
+	if number >= c.ChainConfig.LondonBlock.Uint64() && (read.elasticity == nil || read.baseFee == nil || read.denom == nil) {
+		c.logger.Warn("[Clique] KIP-1559: params read failed, not recording", "number", number,
+			"elasticity", read.elasticity, "baseFee", read.baseFee, "denom", read.denom)
+		return
+	}
 	c.kip1559ParamsCache.Add(hash, read)
 }
 

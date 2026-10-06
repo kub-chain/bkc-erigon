@@ -18,6 +18,7 @@ package clique
 
 import (
 	"bytes"
+	"errors"
 	"math/big"
 	"testing"
 
@@ -198,4 +199,22 @@ func TestRecordKIP1559ParamsReadsBlockPostState(t *testing.T) {
 	require.Equal(t, uint64(2), p.ElasticityMultiplier)
 	require.Equal(t, uint64(40_000_000_000), p.MinBaseFee.Uint64())
 	require.Equal(t, uint64(8), p.BaseFeeChangeDenominator)
+}
+
+// TestRecordKIP1559ParamsSkipsFailedReads: after London StakeManager always has the
+// params, so a failed read must not be cached as "use the defaults" -- that would
+// reject a valid next header until restart. The verifier then sees no record.
+func TestRecordKIP1559ParamsSkipsFailedReads(t *testing.T) {
+	c := newLondonTestEngine(t, 10)
+	header := &types.Header{Number: *uint256.NewInt(20), ParentHash: common.HexToHash("0xaa")}
+	snap := newSnapshot(c.ChainConfig, 20, header.Hash(), nil)
+	snap.SystemContracts.StakeManager = testStakeManager
+	c.recents.Add(header.Hash(), snap)
+
+	failing := func(accounts.Address, []byte, *state.IntraBlockState, *types.Header, bool) ([]byte, error) {
+		return nil, errors.New("state not available")
+	}
+	c.recordKIP1559Params(nil, header, state.New(state.NewNoopReader()), failing)
+	_, _, ok := c.kip1559Params(header)
+	require.False(t, ok, "a failed read after London is not recorded")
 }
