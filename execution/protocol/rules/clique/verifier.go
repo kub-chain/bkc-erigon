@@ -163,7 +163,7 @@ func (c *Clique) verifyHeader(chain rules.ChainHeaderReader, header *types.Heade
 
 // verifyKIP1559Header checks the header's base fee and gas limit against the
 // KIP-1559 parameters geth prices it with. Those live in contract state, which a
-// header verifier does not have; they are recorded by Initialize of the parent
+// header verifier does not have; they are recorded by Finalize of the parent
 // (see kip1559.go). Without that record only the state-free check is possible:
 // guessing the parameters is what splits the chain.
 func (c *Clique) verifyKIP1559Header(chain rules.ChainHeaderReader, parent, header *types.Header) error {

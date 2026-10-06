@@ -427,10 +427,6 @@ func (c *Clique) Initialize(config *chain.Config, chain rules.ChainHeaderReader,
 
 	number := header.Number.Uint64()
 
-	// Read before any fork below rewrites the state: these reads must see the
-	// parent's post-state, exactly what geth's eth_call sees.
-	c.recordKIP1559Params(chain, header, st, syscall)
-
 	// Prague (EIP-2935): install the history contract on the boundary block, then
 	// store the parent hash every Prague block. Both at block begin, as geth's
 	// state_processor does: the first write happens on the fork block itself.
@@ -473,12 +469,18 @@ func (c *Clique) Initialize(config *chain.Config, chain rules.ChainHeaderReader,
 	return nil
 }
 
-// Finalize implements rules.EngineWriter. Sync-only: just ensures UncleHash is correct.
+// Finalize implements rules.EngineWriter. Sync-only: ensures UncleHash is correct
+// and records the KIP-1559 parameters the next block is verified with.
 func (c *Clique) Finalize(config *chain.Config, header *types.Header, st *state.IntraBlockState,
 	uncles []*types.Header, receipts types.Receipts, withdrawals []*types.Withdrawal,
 	chain rules.ChainReader, syscall rules.SystemCall, skipReceiptsEval bool, logger log.Logger,
 ) (types.FlatRequests, error) {
 	header.UncleHash = types.CalcUncleHash(nil)
+	// Every transaction of the block, system transactions included, has run: st is
+	// the post-state geth's eth_call sees when it verifies the next block.
+	if chain != nil {
+		c.recordKIP1559ParamsAtEnd(chain, header, st)
+	}
 	return nil, nil
 }
 

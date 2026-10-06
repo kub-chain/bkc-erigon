@@ -54,16 +54,16 @@ type kip1559Read struct {
 
 // Which state geth prices a block with.
 //
-// geth's verifyCascadingFields calls GetActive*(ctx, parent, ...) for block N,
+// geth's verifyCascadingFields calls GetActive*(ctx, header, ...) for block N,
 // and the contract client runs that eth_call at header.ParentHash -- so at the
-// post-state of N-2, with N-2 as the EVM block context. The previous
-// elasticity comes from GetActive*(ctx, grandparent), i.e. the post-state of
-// N-3.
+// post-state of N-1, with N-1 as the EVM block context. The previous
+// elasticity comes from GetActive*(ctx, parent), i.e. the post-state of N-2.
+// Block building (EIP1559Config) reads the same state for the block it builds.
 //
-// A header verifier here has no state at all, but Initialize of block B runs on
-// the post-state of B-1. So Initialize(B) performs exactly the reads geth will
-// use to verify B+1, and records them under B's hash. Verifying N then looks up
-// the read recorded under N-1 and the previous elasticity under N-2.
+// A header verifier here has no state at all, but Finalize of block B runs on
+// the post-state of B. So Finalize(B) performs exactly the reads geth will use
+// to verify B+1, and records them under B's hash. Verifying N then looks up the
+// read recorded under N-1 and the previous elasticity under N-2.
 //
 // The record only exists for blocks this node executed. After a restart, or
 // while the header stage runs ahead of execution during bulk sync, it is
@@ -76,8 +76,8 @@ type kip1559Read struct {
 // new StakeManager address.
 
 // recordKIP1559Params performs the KIP-1559 reads for the block after header and
-// stores them under header's hash. st must be the block-begin state of header,
-// i.e. the post-state of its parent.
+// stores them under header's hash. st must be the post-state of header, read with
+// header as the EVM block context, as geth's eth_call at header's hash does.
 func (c *Clique) recordKIP1559Params(chain rules.ChainHeaderReader, header *types.Header, st *state.IntraBlockState, syscall rules.SysCallCustom) {
 	number := header.Number.Uint64()
 	// Only blocks whose record a London header will consume: verifying N reads the
@@ -89,11 +89,6 @@ func (c *Clique) recordKIP1559Params(chain rules.ChainHeaderReader, header *type
 	if _, ok := c.kip1559ParamsCache.Peek(hash); ok {
 		return
 	}
-	parent := chain.GetHeader(header.ParentHash, number-1)
-	if parent == nil {
-		c.logger.Debug("[Clique] KIP-1559: parent not found, not recording", "number", number)
-		return
-	}
 	snap, err := c.Snapshot(chain, number, hash, []*types.Header{header})
 	if err != nil {
 		c.logger.Debug("[Clique] KIP-1559: snapshot failed, not recording", "number", number, "err", err)
@@ -102,11 +97,22 @@ func (c *Clique) recordKIP1559Params(chain rules.ChainHeaderReader, header *type
 
 	var read kip1559Read
 	if stakeManager := snap.SystemContracts.StakeManager; stakeManager != (common.Address{}) {
-		read.elasticity = readPositive(syscall, stakeManager, selGetActiveElasticityMultiplier, st, parent)
-		read.baseFee = readPositive(syscall, stakeManager, selGetActiveBaseFee, st, parent)
-		read.denom = readPositive(syscall, stakeManager, selGetActiveBaseFeeChangeDenominator, st, parent)
+		read.elasticity = readPositive(syscall, stakeManager, selGetActiveElasticityMultiplier, st, header)
+		read.baseFee = readPositive(syscall, stakeManager, selGetActiveBaseFee, st, header)
+		read.denom = readPositive(syscall, stakeManager, selGetActiveBaseFeeChangeDenominator, st, header)
 	}
 	c.kip1559ParamsCache.Add(hash, read)
+}
+
+// recordKIP1559ParamsAtEnd records the reads for the child of header from the
+// block's post-state. Finalize calls it once every transaction of header, system
+// transactions included, has been applied. The reads are const calls, so they leave
+// st as they found it.
+func (c *Clique) recordKIP1559ParamsAtEnd(chain rules.ChainHeaderReader, header *types.Header, st *state.IntraBlockState) {
+	syscall := func(contract accounts.Address, data []byte, ibs *state.IntraBlockState, h *types.Header, constCall bool) ([]byte, error) {
+		return protocol.SysCallContract(contract, data, c.ChainConfig, ibs, h, c, true, vm.Config{})
+	}
+	c.recordKIP1559Params(chain, header, st, syscall)
 }
 
 // readPositive returns the view's result, or nil when the call failed or returned
@@ -120,7 +126,8 @@ func readPositive(syscall rules.SysCallCustom, contract common.Address, selector
 	return v
 }
 
-// kip1559Params returns the parameters geth verifies the child of parent with.
+// kip1559Params returns the parameters geth verifies the child of parent with, as
+// Finalize(parent) recorded them.
 // ok is false when this node did not record them. prevKnown is false when the
 // previous elasticity is unknown, in which case the gas limit cannot be checked
 // across a governance change of the elasticity.
@@ -160,10 +167,9 @@ var _ misc.BaseFeeParamsSource = (*Clique)(nil)
 // block building). The parameters are contract state and change with governance,
 // so they are never taken from the chain defaults when they can be read:
 //
-//   - the record Initialize(parent) made, when this node executed parent (cheap,
+//   - the record Finalize(parent) made, when this node executed parent (cheap,
 //     always present at the tip);
-//   - otherwise the same reads made on demand against the block-begin state of
-//     parent, e.g. after a restart, in a standalone rpcdaemon, or for a block that
+//   - otherwise the same reads made on demand against the post-state of parent, e.g. after a restart, in a standalone rpcdaemon, or for a block that
 //     fell out of the record cache. The result is recorded for the next caller.
 //
 // ok is false only when neither is possible (no state given, or history pruned).
@@ -185,18 +191,18 @@ func (c *Clique) NextBaseFeeParams(ctx context.Context, tx kv.TemporalTx, blockR
 	return p, ok
 }
 
-// readKIP1559ParamsAt makes the reads Initialize(header) would have made -- on the
-// post-state of header's parent, which is the state right before header's first
-// txNum -- and records them under header's hash.
+// readKIP1559ParamsAt makes the reads Finalize(header) would have made -- on the
+// post-state of header, which is the state right after header's last txNum -- and
+// records them under header's hash.
 func (c *Clique) readKIP1559ParamsAt(ctx context.Context, tx kv.TemporalTx, blockReader services.FullBlockReader, header *types.Header) error {
-	minTxNum, err := blockReader.TxnumReader().Min(ctx, tx, header.Number.Uint64())
+	maxTxNum, err := blockReader.TxnumReader().Max(ctx, tx, header.Number.Uint64())
 	if err != nil {
 		return err
 	}
-	if minHistory := state.StateHistoryStartTxNum(tx); minTxNum < minHistory {
+	if minHistory := state.StateHistoryStartTxNum(tx); maxTxNum+1 < minHistory {
 		return state.PrunedError
 	}
-	st := state.New(state.NewHistoryReaderV3(tx, minTxNum))
+	st := state.New(state.NewHistoryReaderV3(tx, maxTxNum+1))
 	syscall := func(contract accounts.Address, data []byte, ibs *state.IntraBlockState, h *types.Header, constCall bool) ([]byte, error) {
 		return protocol.SysCallContract(contract, data, c.ChainConfig, ibs, h, c, constCall, vm.Config{})
 	}

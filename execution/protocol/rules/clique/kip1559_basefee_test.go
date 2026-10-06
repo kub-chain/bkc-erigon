@@ -29,7 +29,7 @@ import (
 )
 
 // TestNextBaseFeeParams covers pricing outside execution (txpool, RPC, block
-// building): the Initialize record is used when present, and without a record or
+// building): the Finalize record is used when present, and without a record or
 // any state to read, the engine reports "unknown" so callers fall back to the
 // chain defaults.
 func TestNextBaseFeeParams(t *testing.T) {
@@ -50,7 +50,7 @@ func TestNextBaseFeeParams(t *testing.T) {
 	require.Equal(t, uint64(49_666_666_667), misc.CalcBaseFeeFor(ctx, c.ChainConfig, c, nil, nil, parent).Uint64())
 
 	// Governance raised the floor to 60 gwei and lowered the denominator to 10:
-	// the record Initialize(parent) made is what the child is priced with.
+	// the record Finalize(parent) made is what the child is priced with.
 	c.kip1559ParamsCache.Add(parent.Hash(), kip1559Read{
 		baseFee: big.NewInt(60_000_000_000),
 		denom:   big.NewInt(10),

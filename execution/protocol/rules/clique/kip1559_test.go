@@ -158,3 +158,44 @@ func TestKIP1559ParamsLookup(t *testing.T) {
 	require.Equal(t, uint64(params.InitialBaseFee), p.MinBaseFee.Uint64())
 	require.Equal(t, uint64(25), p.BaseFeeChangeDenominator)
 }
+
+// TestRecordKIP1559ParamsReadsBlockPostState pins down which state and block
+// context the parameters for block N come from: the post-state of N-1, read with
+// N-1 as the EVM block context, as geth's eth_call at N-1 does. Finalize(N-1)
+// records them under N-1's hash, which is where verifying N looks them up.
+func TestRecordKIP1559ParamsReadsBlockPostState(t *testing.T) {
+	const londonBlock = 10
+	c := newLondonTestEngine(t, londonBlock)
+	header := &types.Header{Number: *uint256.NewInt(20), ParentHash: common.HexToHash("0xaa")}
+	snap := newSnapshot(c.ChainConfig, 20, header.Hash(), nil)
+	snap.SystemContracts.StakeManager = testStakeManager
+	c.recents.Add(header.Hash(), snap)
+
+	var contexts []uint64
+	syscall := func(contract accounts.Address, data []byte, _ *state.IntraBlockState, h *types.Header, constCall bool) ([]byte, error) {
+		require.True(t, constCall, "the reads must not change state")
+		require.Equal(t, accounts.InternAddress(testStakeManager), contract)
+		contexts = append(contexts, h.Number.Uint64())
+		var v uint64
+		switch {
+		case bytes.Equal(data, selGetActiveElasticityMultiplier):
+			v = 2
+		case bytes.Equal(data, selGetActiveBaseFee):
+			v = 40_000_000_000
+		case bytes.Equal(data, selGetActiveBaseFeeChangeDenominator):
+			v = 8
+		}
+		return common.LeftPadBytes(new(big.Int).SetUint64(v).Bytes(), 32), nil
+	}
+	c.recordKIP1559Params(nil, header, state.New(state.NewNoopReader()), func(contract accounts.Address, data []byte, ibs *state.IntraBlockState, h *types.Header, _ bool) ([]byte, error) {
+		return syscall(contract, data, ibs, h, true)
+	})
+	require.Equal(t, []uint64{20, 20, 20}, contexts, "every read runs with the block itself as context")
+
+	// Verifying the child (block 21) looks the record up under its parent, header.
+	p, _, ok := c.kip1559Params(header)
+	require.True(t, ok)
+	require.Equal(t, uint64(2), p.ElasticityMultiplier)
+	require.Equal(t, uint64(40_000_000_000), p.MinBaseFee.Uint64())
+	require.Equal(t, uint64(8), p.BaseFeeChangeDenominator)
+}
