@@ -538,56 +538,133 @@ func (c *Config) CheckCompatible(newcfg *Config, height uint64) *ConfigCompatErr
 	return lasterr
 }
 
-type forkBlockNumber struct {
-	name        string
-	blockNumber *big.Int
-	optional    bool // if true, the fork may be nil and next fork is still allowed
+// forkOrderEntry is one fork in the order CheckConfigForkOrder enforces: set
+// either by block or by timestamp.
+type forkOrderEntry struct {
+	name      string
+	block     *big.Int
+	timestamp *big.Int
+	optional  bool // if true, the fork may be nil and the next fork is still allowed
 }
 
-func (c *Config) forkBlockNumbers() []forkBlockNumber {
-	return []forkBlockNumber{
-		{name: "homesteadBlock", blockNumber: c.HomesteadBlock},
-		{name: "daoForkBlock", blockNumber: c.DAOForkBlock, optional: true},
-		{name: "eip150Block", blockNumber: c.TangerineWhistleBlock},
-		{name: "eip155Block", blockNumber: c.SpuriousDragonBlock},
-		{name: "byzantiumBlock", blockNumber: c.ByzantiumBlock},
-		{name: "constantinopleBlock", blockNumber: c.ConstantinopleBlock},
-		{name: "petersburgBlock", blockNumber: c.PetersburgBlock},
-		{name: "istanbulBlock", blockNumber: c.IstanbulBlock},
-		{name: "muirGlacierBlock", blockNumber: c.MuirGlacierBlock, optional: true},
-		{name: "berlinBlock", blockNumber: c.BerlinBlock},
-		{name: "londonBlock", blockNumber: c.LondonBlock},
-		{name: "arrowGlacierBlock", blockNumber: c.ArrowGlacierBlock, optional: true},
-		{name: "grayGlacierBlock", blockNumber: c.GrayGlacierBlock, optional: true},
-		{name: "mergeNetsplitBlock", blockNumber: c.MergeNetsplitBlock, optional: true},
+func uint64ToBig(v *uint64) *big.Int {
+	if v == nil {
+		return nil
+	}
+	return new(big.Int).SetUint64(*v)
+}
+
+// baselForkBlock and zurichForkBlock return the fork block of the Basel and
+// Zurich structs, nil when unset.
+func (c *Config) baselForkBlock() *big.Int {
+	if c.BaselBlock == nil {
+		return nil
+	}
+	return uint64ToBig(c.BaselBlock.Block)
+}
+
+func (c *Config) zurichForkBlock() *big.Int {
+	if c.ZurichBlock == nil {
+		return nil
+	}
+	return uint64ToBig(c.ZurichBlock.Block)
+}
+
+// forkOrder lists the forks in the order they must activate, as go-ethereum's
+// CheckConfigForkOrder does, BKC forks included. Only the forks BKC schedules are
+// added to erigon's original list; BPO and Amsterdam are left out.
+func (c *Config) forkOrder() []forkOrderEntry {
+	return []forkOrderEntry{
+		{name: "homesteadBlock", block: c.HomesteadBlock},
+		{name: "daoForkBlock", block: c.DAOForkBlock, optional: true},
+		{name: "eip150Block", block: c.TangerineWhistleBlock},
+		{name: "eip155Block", block: c.SpuriousDragonBlock},
+		{name: "byzantiumBlock", block: c.ByzantiumBlock},
+		{name: "constantinopleBlock", block: c.ConstantinopleBlock},
+		{name: "petersburgBlock", block: c.PetersburgBlock},
+		{name: "istanbulBlock", block: c.IstanbulBlock},
+		// BKC forks, at the position go-ethereum gives them.
+		{name: "erawanBlock", block: uint64ToBig(c.ErawanBlock), optional: true},
+		{name: "chaophrayaBlock", block: uint64ToBig(c.ChaophrayaBlock), optional: true},
+		{name: "lausanneBlock", block: uint64ToBig(c.LausanneBlock), optional: true},
+		{name: "baselBlock", block: c.baselForkBlock(), optional: true},
+		{name: "zurichBlock", block: c.zurichForkBlock(), optional: true},
+		{name: "muirGlacierBlock", block: c.MuirGlacierBlock, optional: true},
+		{name: "berlinBlock", block: c.BerlinBlock},
+		{name: "londonBlock", block: c.LondonBlock},
+		{name: "arrowGlacierBlock", block: c.ArrowGlacierBlock, optional: true},
+		{name: "grayGlacierBlock", block: c.GrayGlacierBlock, optional: true},
+		{name: "mergeNetsplitBlock", block: c.MergeNetsplitBlock, optional: true},
+		{name: "shanghaiTime", timestamp: c.ShanghaiTime},
+		{name: "cancunTime", timestamp: c.CancunTime, optional: true},
+		{name: "pragueTime", timestamp: c.PragueTime, optional: true},
+		{name: "osakaTime", timestamp: c.OsakaTime, optional: true},
 	}
 }
 
-// CheckConfigForkOrder checks that we don't "skip" any forks
+// CheckConfigForkOrder checks that we don't "skip" any forks and that they are
+// scheduled in order. Block forks are compared with block forks and timestamp
+// forks with timestamp forks; every block fork in the list comes before every
+// timestamp fork, so the two never need comparing.
 func (c *Config) CheckConfigForkOrder() error {
 	if c != nil && c.ChainID != nil && c.ChainID.Uint64() == 77 {
 		return nil
 	}
 
-	var lastFork forkBlockNumber
-
-	for _, fork := range c.forkBlockNumbers() {
+	var lastFork forkOrderEntry
+	for _, cur := range c.forkOrder() {
 		if lastFork.name != "" {
-			// Next one must be higher number
-			if lastFork.blockNumber == nil && fork.blockNumber != nil {
-				return fmt.Errorf("unsupported fork ordering: %v not enabled, but %v enabled at %v",
-					lastFork.name, fork.name, fork.blockNumber)
-			}
-			if lastFork.blockNumber != nil && fork.blockNumber != nil {
-				if lastFork.blockNumber.Cmp(fork.blockNumber) > 0 {
-					return fmt.Errorf("unsupported fork ordering: %v enabled at %v, but %v enabled at %v",
-						lastFork.name, lastFork.blockNumber, fork.name, fork.blockNumber)
+			switch {
+			// Non-optional forks must all be present up to the last defined fork
+			case lastFork.block == nil && lastFork.timestamp == nil && (cur.block != nil || cur.timestamp != nil):
+				if cur.block != nil {
+					return fmt.Errorf("unsupported fork ordering: %v not enabled, but %v enabled at block %v",
+						lastFork.name, cur.name, cur.block)
+				}
+				return fmt.Errorf("unsupported fork ordering: %v not enabled, but %v enabled at timestamp %v",
+					lastFork.name, cur.name, cur.timestamp)
+			case lastFork.block != nil && cur.block != nil:
+				if lastFork.block.Cmp(cur.block) > 0 {
+					return fmt.Errorf("unsupported fork ordering: %v enabled at block %v, but %v enabled at block %v",
+						lastFork.name, lastFork.block, cur.name, cur.block)
+				}
+			case lastFork.timestamp != nil && cur.timestamp != nil:
+				if lastFork.timestamp.Cmp(cur.timestamp) > 0 {
+					return fmt.Errorf("unsupported fork ordering: %v enabled at timestamp %v, but %v enabled at timestamp %v",
+						lastFork.name, lastFork.timestamp, cur.name, cur.timestamp)
 				}
 			}
-			// If it was optional and not set, then ignore it
 		}
-		if !fork.optional || fork.blockNumber != nil {
-			lastFork = fork
+		// If it was optional and not set, then ignore it
+		if !cur.optional || cur.block != nil || cur.timestamp != nil {
+			lastFork = cur
+		}
+	}
+	return c.checkBlobSchedule()
+}
+
+// checkBlobSchedule validates the blobSchedule entries as go-ethereum's
+// CheckConfigForkOrder does: every present entry needs a non-zero update
+// fraction, and on clique chains every scheduled blob fork needs an entry.
+// geth requires the entry on every chain; erigon's other chains rely on its
+// built-in Cancun/Prague defaults and on Osaka inheriting Prague (mainnet has no
+// osaka entry), so the requirement is kept to clique, where BKC disables blobs
+// with max 0 and a missing entry would silently fall back to Ethereum's limits.
+func (c *Config) checkBlobSchedule() error {
+	for _, cur := range []struct {
+		name      string
+		timestamp *big.Int
+	}{
+		{"cancun", c.CancunTime},
+		{"prague", c.PragueTime},
+		{"osaka", c.OsakaTime},
+	} {
+		entry := c.BlobSchedule[cur.name]
+		if entry != nil && entry.BaseFeeUpdateFraction == 0 {
+			return fmt.Errorf("invalid chain configuration in blobSchedule for fork %q: update fraction must be defined and non-zero", cur.name)
+		}
+		if cur.timestamp != nil && entry == nil && c.Clique != nil {
+			return fmt.Errorf("invalid chain configuration: missing entry for fork %q in blobSchedule", cur.name)
 		}
 	}
 	return nil

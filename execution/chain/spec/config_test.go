@@ -20,7 +20,9 @@
 package chainspec
 
 import (
+	"io/fs"
 	"math/big"
+	"os"
 	"reflect"
 	"testing"
 
@@ -132,4 +134,26 @@ func TestGnosisBlobSchedule(t *testing.T) {
 	assert.Equal(t, uint64(2), c.GetMaxBlobsPerBlock(time))
 	assert.Equal(t, uint64(1), c.GetTargetBlobsPerBlock(time))
 	assert.Equal(t, uint64(1112826), c.GetBlobGasPriceUpdateFraction(time))
+}
+
+// TestShippedChainSpecsForkOrder: every chain spec erigon ships, polygon's
+// included, passes CheckConfigForkOrder with the BKC and timestamp forks in it.
+func TestShippedChainSpecsForkOrder(t *testing.T) {
+	for name, spec := range registeredChainsByName {
+		if spec.Config == nil {
+			continue
+		}
+		if err := spec.Config.CheckConfigForkOrder(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	polygon, err := fs.Glob(os.DirFS("../../../polygon/chain/chainspecs"), "*.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range polygon {
+		if err := ReadChainConfig(os.DirFS("../../../polygon/chain/chainspecs"), f).CheckConfigForkOrder(); err != nil {
+			t.Errorf("polygon %s: %v", f, err)
+		}
+	}
 }
