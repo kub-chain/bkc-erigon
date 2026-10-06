@@ -112,6 +112,31 @@ func TestCheckConfigForkOrderBKC(t *testing.T) {
 	require.ErrorContains(t, c.CheckConfigForkOrder(), "shanghaiTime not enabled, but cancunTime enabled")
 }
 
+func TestCheckCompatibleBKCForks(t *testing.T) {
+	stored := bkcOrderConfig()
+	moved := bkcOrderConfig()
+	moved.BaselBlock = &BaselConfig{Block: u64(27_929_041), Period: 3}
+	err := stored.CheckCompatible(moved, 30_000_000)
+	require.NotNil(t, err)
+	require.Equal(t, "Basel fork block", err.What)
+	require.Equal(t, uint64(27_929_039), err.RewindTo)
+
+	// A fork not reached yet may still move.
+	require.Nil(t, stored.CheckCompatible(moved, 27_000_000))
+
+	moved = bkcOrderConfig()
+	moved.ZurichBlock = nil
+	err = stored.CheckCompatible(moved, 34_200_000)
+	require.NotNil(t, err)
+	require.Equal(t, "Zurich fork block", err.What)
+
+	moved = bkcOrderConfig()
+	moved.ChaophrayaBangkokBlock = nil
+	err = stored.CheckCompatible(moved, 12_000_000)
+	require.NotNil(t, err)
+	require.Equal(t, "Chaophraya Bangkok fork block", err.What)
+}
+
 // TestCheckConfigForkOrderBlobSchedule: as go-ethereum, a scheduled blob fork on
 // a clique chain needs a blobSchedule entry, and no entry may have a zero update
 // fraction. Non-clique chains keep erigon's defaults (mainnet has no osaka entry).

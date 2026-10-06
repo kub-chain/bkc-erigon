@@ -727,6 +727,24 @@ func (c *Config) checkCompatible(newcfg *Config, head uint64) *ConfigCompatError
 		return newCompatError("Merge netsplit block", c.MergeNetsplitBlock, newcfg.MergeNetsplitBlock)
 	}
 
+	// BKC forks, compared by block as go-ethereum does. Basel and Zurich are
+	// compared on their block only.
+	for _, f := range []struct {
+		what             string
+		stored, incoming *big.Int
+	}{
+		{"Erawan fork block", uint64ToBig(c.ErawanBlock), uint64ToBig(newcfg.ErawanBlock)},
+		{"Chaophraya fork block", uint64ToBig(c.ChaophrayaBlock), uint64ToBig(newcfg.ChaophrayaBlock)},
+		{"Chaophraya Bangkok fork block", uint64ToBig(c.ChaophrayaBangkokBlock), uint64ToBig(newcfg.ChaophrayaBangkokBlock)},
+		{"Lausanne fork block", uint64ToBig(c.LausanneBlock), uint64ToBig(newcfg.LausanneBlock)},
+		{"Basel fork block", c.baselForkBlock(), newcfg.baselForkBlock()},
+		{"Zurich fork block", c.zurichForkBlock(), newcfg.zurichForkBlock()},
+	} {
+		if incompatible(f.stored, f.incoming, head) {
+			return newCompatError(f.what, f.stored, f.incoming)
+		}
+	}
+
 	return nil
 }
 
