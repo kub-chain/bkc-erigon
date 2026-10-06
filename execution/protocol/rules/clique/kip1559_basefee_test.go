@@ -24,7 +24,11 @@ import (
 	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/require"
 
+	"github.com/erigontech/erigon/db/datadir"
+	"github.com/erigontech/erigon/db/kv"
+	"github.com/erigontech/erigon/db/kv/temporal/temporaltest"
 	"github.com/erigontech/erigon/execution/protocol/misc"
+	"github.com/erigontech/erigon/execution/stagedsync/stages"
 	"github.com/erigontech/erigon/execution/types"
 )
 
@@ -84,4 +88,25 @@ func TestCalcBaseFeeForOtherEngines(t *testing.T) {
 	want := misc.CalcBaseFee(c.ChainConfig, parent).Uint64()
 	require.Equal(t, want, misc.CalcBaseFeeFor(context.Background(), c.ChainConfig, nil, nil, nil, parent).Uint64())
 	require.Equal(t, want, misc.CalcBaseFeeFor(context.Background(), c.ChainConfig, struct{}{}, nil, nil, parent).Uint64())
+}
+
+// TestReadKIP1559ParamsAtNeedsExecutedBlock: while the header stage runs ahead of
+// execution, the post-state of the head header does not exist yet. The on-demand
+// read must refuse rather than record the latest executed state under that header,
+// which would reject the next valid header and stay cached.
+func TestReadKIP1559ParamsAtNeedsExecutedBlock(t *testing.T) {
+	ctx := context.Background()
+	c := newLondonTestEngine(t, 10)
+	db := temporaltest.NewTestDB(t, datadir.New(t.TempDir()))
+	require.NoError(t, db.Update(ctx, func(tx kv.RwTx) error {
+		return stages.SaveStageProgress(tx, stages.Execution, 19)
+	}))
+	tx, err := db.BeginTemporalRo(ctx)
+	require.NoError(t, err)
+	defer tx.Rollback()
+
+	parent := &types.Header{Number: *uint256.NewInt(20), GasLimit: 30_000_000, BaseFee: uint256.NewInt(1)}
+	require.ErrorContains(t, c.readKIP1559ParamsAt(ctx, tx, nil, parent), "not executed yet")
+	_, ok := c.kip1559ParamsCache.Peek(parent.Hash())
+	require.False(t, ok, "nothing recorded for an unexecuted block")
 }

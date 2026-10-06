@@ -18,6 +18,7 @@ package clique
 
 import (
 	"context"
+	"fmt"
 	"math/big"
 
 	"github.com/holiman/uint256"
@@ -30,6 +31,7 @@ import (
 	"github.com/erigontech/erigon/execution/protocol"
 	"github.com/erigontech/erigon/execution/protocol/misc"
 	"github.com/erigontech/erigon/execution/protocol/rules"
+	"github.com/erigontech/erigon/execution/stagedsync/stages"
 	"github.com/erigontech/erigon/execution/state"
 	"github.com/erigontech/erigon/execution/types"
 	"github.com/erigontech/erigon/execution/types/accounts"
@@ -205,6 +207,17 @@ func (c *Clique) NextBaseFeeParams(ctx context.Context, tx kv.TemporalTx, blockR
 // post-state of header, which is the state right after header's last txNum -- and
 // records them under header's hash.
 func (c *Clique) readKIP1559ParamsAt(ctx context.Context, tx kv.TemporalTx, blockReader services.FullBlockReader, header *types.Header) error {
+	// The post-state of header exists only once header is executed. While the header
+	// stage runs ahead of execution, the history reader would return the latest
+	// executed state instead, and a record made from it would wrongly price the next
+	// header and stay cached even after execution catches up.
+	executed, err := stages.GetStageProgress(tx, stages.Execution)
+	if err != nil {
+		return err
+	}
+	if header.Number.Uint64() > executed {
+		return fmt.Errorf("block %d not executed yet, execution at %d", header.Number.Uint64(), executed)
+	}
 	maxTxNum, err := blockReader.TxnumReader().Max(ctx, tx, header.Number.Uint64())
 	if err != nil {
 		return err
