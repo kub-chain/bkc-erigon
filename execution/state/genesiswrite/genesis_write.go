@@ -221,6 +221,11 @@ func WriteGenesisBlock(tx kv.RwTx, genesis *types.Genesis, chainName string, ove
 		if keepStoredChainConfig {
 			newCfg = storedCfg
 			applyOverrides(newCfg)
+			// The order was checked on the built-in config above; check the one
+			// that is actually used.
+			if err := newCfg.CheckConfigForkOrder(); err != nil {
+				return newCfg, nil, err
+			}
 		}
 	}
 	// Check config compatibility and write the config. Compatibility errors
