@@ -134,6 +134,10 @@ type TxPool struct {
 	pendingBlobFee          atomic.Uint64 // For gas accounting for blobs, which has its own dimension
 	blockGasLimit           atomic.Uint64
 	totalBlobsInPool        atomic.Uint64
+	berlinBlock             *uint64
+	isPostBerlin            atomic.Bool
+	londonBlock             *uint64
+	isPostLondon            atomic.Bool
 	shanghaiTime            *uint64
 	isPostShanghai          atomic.Bool
 	agraBlock               *uint64
@@ -247,6 +251,20 @@ func New(
 		}),
 	}
 
+	if chainConfig.BerlinBlock != nil {
+		if !chainConfig.BerlinBlock.IsUint64() {
+			return nil, errors.New("berlinBlock overflow")
+		}
+		berlinBlockU64 := chainConfig.BerlinBlock.Uint64()
+		res.berlinBlock = &berlinBlockU64
+	}
+	if chainConfig.LondonBlock != nil {
+		if !chainConfig.LondonBlock.IsUint64() {
+			return nil, errors.New("londonBlock overflow")
+		}
+		londonBlockU64 := chainConfig.LondonBlock.Uint64()
+		res.londonBlock = &londonBlockU64
+	}
 	if chainConfig.ShanghaiTime != nil {
 		if !chainConfig.ShanghaiTime.IsUint64() {
 			return nil, errors.New("shanghaiTime overflow")
@@ -953,6 +971,14 @@ func toBlobs(_blobs [][]byte) []*goethkzg.Blob {
 }
 
 func (p *TxPool) validateTx(txn *TxnSlot, isLocal bool, stateCache kvcache.CacheView) txpoolcfg.DiscardReason {
+	// As go-ethereum's pool: typed transactions need Berlin, dynamic-fee ones London.
+	// The blob and SetCode types are gated on Cancun and Prague below.
+	if txn.Type != LegacyTxnType && txn.Type != types.AccountAbstractionTxType && !p.isBerlin() {
+		return txpoolcfg.TypeNotActivated
+	}
+	if txn.Type == DynamicFeeTxnType && !p.isLondon() {
+		return txpoolcfg.TypeNotActivated
+	}
 	isEIP3860 := p.isShanghai() || p.isAgra()
 	isPrague := p.isPrague() || p.isBhilai()
 	if isEIP3860 && txn.Creation && txn.DataLen > params.MaxInitCodeSize {
@@ -1034,7 +1060,7 @@ func (p *TxPool) validateTx(txn *TxnSlot, isLocal bool, stateCache kvcache.Cache
 		}
 		return txpoolcfg.GasLimitTooHigh
 	}
-	if txn.Gas > params.MaxTxnGasLimit {
+	if p.isOsaka() && txn.Gas > params.MaxTxnGasLimit { // EIP-7825, from Osaka as in go-ethereum
 		if txn.Traced {
 			p.logger.Info(fmt.Sprintf("TX TRACING: validateTx txn.gas > max gas limit idHash=%x gas=%d", txn.IDHash, txn.Gas))
 		}
@@ -1201,11 +1227,36 @@ func isTimeBasedForkActivated(isPostFlag *atomic.Bool, forkTime *uint64) bool {
 	return activated
 }
 
-func (p *TxPool) isShanghai() bool {
-	return isTimeBasedForkActivated(&p.isPostShanghai, p.shanghaiTime)
+// isBerlin and isLondon judge the head block, as go-ethereum's pool validates
+// against the head's rules (core/txpool/validation.go), not the next block's.
+func (p *TxPool) isBerlin() bool {
+	return p.isBlockNumBasedForkActivated(&p.isPostBerlin, p.berlinBlock, 0)
 }
 
-func (p *TxPool) isBlockNumBasedForkActivated(isPostFlag *atomic.Bool, forkBlockNum *uint64) bool {
+func (p *TxPool) isLondon() bool {
+	return p.isBlockNumBasedForkActivated(&p.isPostLondon, p.londonBlock, 0)
+}
+
+// isTimeForkActivated is isTimeBasedForkActivated for Shanghai and later, which
+// the chain only enables from London (chain.Config.IsShanghai is IsLondon && time).
+// BKC sets the fork times to 0, long before its London block.
+func (p *TxPool) isTimeForkActivated(isPostFlag *atomic.Bool, forkTime *uint64) bool {
+	if isPostFlag.Load() {
+		return true
+	}
+	if !p.isLondon() {
+		return false
+	}
+	return isTimeBasedForkActivated(isPostFlag, forkTime)
+}
+
+func (p *TxPool) isShanghai() bool {
+	return p.isTimeForkActivated(&p.isPostShanghai, p.shanghaiTime)
+}
+
+// isBlockNumBasedForkActivated reports whether a block fork is active at
+// head+headOffset: 1 for the block built on the head, 0 for the head itself.
+func (p *TxPool) isBlockNumBasedForkActivated(isPostFlag *atomic.Bool, forkBlockNum *uint64, headOffset uint64) bool {
 	// once this flag has been set for the first time we no longer need to check the block
 	set := isPostFlag.Load()
 	if set {
@@ -1234,7 +1285,7 @@ func (p *TxPool) isBlockNumBasedForkActivated(isPostFlag *atomic.Bool, forkBlock
 	}
 	// A new block is built on top of the head block, so when the head is forkBlock-1,
 	// the new block should use the new fork rules.
-	activated := (*headBlock + 1) >= forkBlock
+	activated := (*headBlock + headOffset) >= forkBlock
 	if activated {
 		isPostFlag.Swap(true)
 	}
@@ -1242,23 +1293,23 @@ func (p *TxPool) isBlockNumBasedForkActivated(isPostFlag *atomic.Bool, forkBlock
 }
 
 func (p *TxPool) isAgra() bool {
-	return p.isBlockNumBasedForkActivated(&p.isPostAgra, p.agraBlock)
+	return p.isBlockNumBasedForkActivated(&p.isPostAgra, p.agraBlock, 1)
 }
 
 func (p *TxPool) isBhilai() bool {
-	return p.isBlockNumBasedForkActivated(&p.isPostBhilai, p.bhilaiBlock)
+	return p.isBlockNumBasedForkActivated(&p.isPostBhilai, p.bhilaiBlock, 1)
 }
 
 func (p *TxPool) isCancun() bool {
-	return isTimeBasedForkActivated(&p.isPostCancun, p.cancunTime)
+	return p.isTimeForkActivated(&p.isPostCancun, p.cancunTime)
 }
 
 func (p *TxPool) isPrague() bool {
-	return isTimeBasedForkActivated(&p.isPostPrague, p.pragueTime)
+	return p.isTimeForkActivated(&p.isPostPrague, p.pragueTime)
 }
 
 func (p *TxPool) isOsaka() bool {
-	return isTimeBasedForkActivated(&p.isPostOsaka, p.osakaTime)
+	return p.isTimeForkActivated(&p.isPostOsaka, p.osakaTime)
 }
 
 func (p *TxPool) GetMaxBlobsPerBlock() uint64 {
