@@ -82,9 +82,9 @@ type kip1559Read struct {
 // header as the EVM block context, as geth's eth_call at header's hash does.
 func (c *Clique) recordKIP1559Params(chain rules.ChainHeaderReader, header *types.Header, st *state.IntraBlockState, syscall rules.SysCallCustom) {
 	number := header.Number.Uint64()
-	// Only blocks whose record a London header will consume: verifying N reads the
-	// records under N-1 and N-2.
-	if c.ChainConfig.LondonBlock == nil || number+2 < c.ChainConfig.LondonBlock.Uint64() || number == 0 {
+	// Only BKC chains, and only blocks whose record a London header will consume:
+	// verifying N reads the records under N-1 and N-2.
+	if !misc.UsesKIP1559(c.ChainConfig) || c.ChainConfig.LondonBlock == nil || number+2 < c.ChainConfig.LondonBlock.Uint64() || number == 0 {
 		return
 	}
 	hash := header.Hash()
@@ -203,22 +203,22 @@ func (c *Clique) NextBaseFeeParams(ctx context.Context, tx kv.TemporalTx, blockR
 	return p, ok
 }
 
-// readKIP1559ParamsAt makes the reads Finalize(header) would have made -- on the
-// post-state of header, which is the state right after header's last txNum -- and
-// records them under header's hash.
-func (c *Clique) readKIP1559ParamsAt(ctx context.Context, tx kv.TemporalTx, blockReader services.FullBlockReader, header *types.Header) error {
-	// The post-state of header exists only once header is executed. While the header
+// readKIP1559ParamsAt makes the reads Finalize(parent) would have made -- on the
+// post-state of parent, which is the state right after parent's last txNum -- and
+// records them under parent's hash.
+func (c *Clique) readKIP1559ParamsAt(ctx context.Context, tx kv.TemporalTx, blockReader services.FullBlockReader, parent *types.Header) error {
+	// The post-state of parent exists only once parent is executed. While the header
 	// stage runs ahead of execution, the history reader would return the latest
-	// executed state instead, and a record made from it would wrongly price the next
-	// header and stay cached even after execution catches up.
+	// executed state instead, and a record made from it would wrongly price the child
+	// of parent and stay cached even after execution catches up.
 	executed, err := stages.GetStageProgress(tx, stages.Execution)
 	if err != nil {
 		return err
 	}
-	if header.Number.Uint64() > executed {
-		return fmt.Errorf("block %d not executed yet, execution at %d", header.Number.Uint64(), executed)
+	if parent.Number.Uint64() > executed {
+		return fmt.Errorf("block %d not executed yet, execution at %d", parent.Number.Uint64(), executed)
 	}
-	maxTxNum, err := blockReader.TxnumReader().Max(ctx, tx, header.Number.Uint64())
+	maxTxNum, err := blockReader.TxnumReader().Max(ctx, tx, parent.Number.Uint64())
 	if err != nil {
 		return err
 	}
@@ -230,6 +230,6 @@ func (c *Clique) readKIP1559ParamsAt(ctx context.Context, tx kv.TemporalTx, bloc
 		return protocol.SysCallContract(contract, data, c.ChainConfig, ibs, h, c, constCall, vm.Config{})
 	}
 	chain := consensuschain.NewReader(c.ChainConfig, tx, blockReader, c.logger)
-	c.recordKIP1559Params(chain, header, st, syscall)
+	c.recordKIP1559Params(chain, parent, st, syscall)
 	return nil
 }
