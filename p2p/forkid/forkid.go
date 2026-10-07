@@ -265,9 +265,9 @@ func GatherForks(config *chain.Config, genesisTime uint64) (heightForks []uint64
 	// BKC hardforks are declared as *uint64 rather than *big.Int, so the
 	// reflection above skips them. Geth declares them as *big.Int and includes
 	// them as height forks, so add them explicitly to keep fork IDs identical.
-	// BaselBlock and ZurichBlock are excluded on purpose: geth's gatherForks
-	// skips them as well (they are *BaselConfig / *ZurichConfig structs, not
-	// *big.Int).
+	// Zurich is a *ZurichConfig in both clients and is added by hand in geth's
+	// gatherForks too. BaselBlock is excluded on purpose: it has passed on
+	// every BKC network, so adding it would change the fork ID of live nodes.
 	if config.ErawanBlock != nil {
 		heightForks = append(heightForks, *config.ErawanBlock)
 	}
@@ -279,6 +279,9 @@ func GatherForks(config *chain.Config, genesisTime uint64) (heightForks []uint64
 	}
 	if config.LausanneBlock != nil {
 		heightForks = append(heightForks, *config.LausanneBlock)
+	}
+	if config.ZurichBlock != nil && config.ZurichBlock.Block != nil {
+		heightForks = append(heightForks, *config.ZurichBlock.Block)
 	}
 
 	// Sort the fork block numbers & times to permit chronological XOR

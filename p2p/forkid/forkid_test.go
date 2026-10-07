@@ -22,9 +22,12 @@ package forkid
 import (
 	"bytes"
 	"math"
+	"math/big"
+	"slices"
 	"testing"
 
 	"github.com/erigontech/erigon/common"
+	"github.com/erigontech/erigon/execution/chain"
 	chainspec "github.com/erigontech/erigon/execution/chain/spec"
 	"github.com/erigontech/erigon/execution/rlp"
 	polychain "github.com/erigontech/erigon/polygon/chain"
@@ -284,6 +287,46 @@ func TestEncoding(t *testing.T) {
 		}
 		if !bytes.Equal(have, tt.want) {
 			t.Errorf("test %d: RLP mismatch: have %x, want %x", i, have, tt.want)
+		}
+	}
+}
+
+// TestBKCForks checks the fork ID of the BKC forks. go-ethereum's core/forkid
+// TestBKCForks uses the same config and IDs, so the two clients agree.
+func TestBKCForks(t *testing.T) {
+	t.Parallel()
+	u64 := func(n uint64) *uint64 { return &n }
+	config := &chain.Config{
+		ChainID:               big.NewInt(25925),
+		HomesteadBlock:        big.NewInt(0),
+		TangerineWhistleBlock: big.NewInt(0),
+		SpuriousDragonBlock:   big.NewInt(0),
+		ByzantiumBlock:        big.NewInt(0),
+		ConstantinopleBlock:   big.NewInt(0),
+		PetersburgBlock:       big.NewInt(0),
+		IstanbulBlock:         big.NewInt(0),
+		ErawanBlock:           u64(100),
+		ChaophrayaBlock:       u64(200),
+		LausanneBlock:         u64(300),
+		BaselBlock:            &chain.BaselConfig{Block: u64(400)},
+		ZurichBlock:           &chain.ZurichConfig{Block: u64(500)},
+	}
+	heightForks, timeForks := GatherForks(config, 0)
+	if want := []uint64{100, 200, 300, 500}; !slices.Equal(heightForks, want) {
+		t.Fatalf("height forks: have %v, want %v (Basel excluded, Zurich included)", heightForks, want)
+	}
+	genesis := common.HexToHash("0x1111111111111111111111111111111111111111111111111111111111111111")
+	tests := []struct {
+		head uint64
+		want ID
+	}{
+		{499, ID{Hash: ChecksumToBytes(0xf2a7c08a), Next: 500}},
+		{500, ID{Hash: ChecksumToBytes(0xfee2fcdf), Next: 0}},
+	}
+	for _, tt := range tests {
+		// Activation is local bookkeeping, not part of the wire ID geth compares.
+		if have := NewIDFromForks(heightForks, timeForks, genesis, tt.head, 0); have.Hash != tt.want.Hash || have.Next != tt.want.Next {
+			t.Errorf("head %d: have %x/%d, want %x/%d", tt.head, have.Hash, have.Next, tt.want.Hash, tt.want.Next)
 		}
 	}
 }
