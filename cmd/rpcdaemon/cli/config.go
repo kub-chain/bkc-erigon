@@ -604,9 +604,8 @@ func RemoteServices(ctx context.Context, cfg *httpcfg.HttpCfg, logger log.Logger
 				engine = merge.New(engine.(rules.Engine)) // the Merge
 			}
 		} else if cc != nil && cc.Clique != nil {
-			// erigon opens it with node.OpenDatabase(..., "clique", ...), i.e. at
-			// <datadir>/clique/db/clique (see node/rulesconfig).
-			consensusDB, err := kv2.New(dbcfg.ConsensusDB, logger).Path(filepath.Join(cfg.DataDir, "clique", "db", "clique")).Accede(true).Open(ctx)
+			// erigon opens it at its DBPath, <datadir>/clique/db (see node/rulesconfig).
+			consensusDB, err := kv2.New(dbcfg.ConsensusDB, logger).Path(filepath.Join(cfg.DataDir, "clique", "db")).Accede(true).Open(ctx)
 			if err != nil {
 				return nil, nil, nil, nil, nil, nil, nil, ff, nil, nil, err
 			}

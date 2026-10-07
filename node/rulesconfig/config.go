@@ -73,22 +73,22 @@ func CreateRulesEngine(ctx context.Context, nodeConfig *nodecfg.Config, chainCon
 		}
 	case *chainspec.ConsensusSnapshotConfig:
 		if chainConfig.Clique != nil {
+			// A copy: nodeConfig is the node's own config, whose DataDir must not move.
+			dbConfig := *nodeConfig
+			name := "clique"
 			if consensusCfg.InMemory {
-				nodeConfig.Dirs.DataDir = ""
-			} else {
-				if consensusCfg.DBPath != "" {
-					if filepath.Base(consensusCfg.DBPath) == "clique" {
-						nodeConfig.Dirs.DataDir = filepath.Dir(consensusCfg.DBPath)
-					} else {
-						nodeConfig.Dirs.DataDir = consensusCfg.DBPath
-					}
-				}
+				dbConfig.Dirs.DataDir = ""
+			} else if consensusCfg.DBPath != "" {
+				// The database lives at DBPath itself (<datadir>/clique/db by default),
+				// where erigon 2 keeps it.
+				dbConfig.Dirs.DataDir = filepath.Dir(consensusCfg.DBPath)
+				name = filepath.Base(consensusCfg.DBPath)
 			}
 
 			var err error
 			var db kv.RwDB
 
-			db, err = node.OpenDatabase(ctx, nodeConfig, dbcfg.ConsensusDB, "clique", readonly, logger)
+			db, err = node.OpenDatabase(ctx, &dbConfig, dbcfg.ConsensusDB, name, readonly, logger)
 
 			if err != nil {
 				panic(err)
