@@ -62,11 +62,13 @@ func (api *APIImpl) SendRawTransaction(ctx context.Context, encodedTx hexutil.By
 	// submit blob transactions. The node computes the cell proofs on their behalf.
 	// TODO: remove once ecosystem tooling fully supports wrapper_version=1.
 	txBytes := []byte(encodedTx)
+	// The fork rules of the head, as the txpool validates the sidecar with
+	// (isOsaka) and as go-ethereum does.
 	latestNum, err := rpchelper.GetLatestBlockNumber(tx)
 	if err != nil {
 		return common.Hash{}, err
 	}
-	if wrapper, ok := txn.(*types.BlobTxWrapper); ok && wrapper.WrapperVersion == 0 && cc.IsOsaka(latestNum+1, uint64(time.Now().Unix())) {
+	if wrapper, ok := txn.(*types.BlobTxWrapper); ok && wrapper.WrapperVersion == 0 && cc.IsOsaka(latestNum, uint64(time.Now().Unix())) {
 		converted, err := wrapper.ConvertToV1()
 		if err != nil {
 			return common.Hash{}, fmt.Errorf("blob sidecar v0→v1 conversion failed: %w", err)
