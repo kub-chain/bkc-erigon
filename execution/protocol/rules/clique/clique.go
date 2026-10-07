@@ -381,20 +381,15 @@ func (c *Clique) Prepare(chain rules.ChainHeaderReader, header *types.Header, ib
 	period := c.ChainConfig.CliqueBlockPeriod(number)
 	header.Time = parent.Time + period
 
-	// Add a delay if the previous block was a not-in-turn supernode block that wasn't slashed yet.
-	// Pre-Zurich it is an absolute 2s, kept because the live chain carries it; from Zurich it
-	// is one block period, so the chain idles exactly one slot at any period (geth 258dfbd76).
+	// Add a 2s delay if the previous block was a not-in-turn supernode block that wasn't
+	// slashed yet, at every block period.
 	if c.ChainConfig.IsBasel(number) && !isSpanFirstBlock(c.ChainConfig, number) &&
 		parent.Coinbase == snap.SystemContracts.SuperNode && isNoturnDifficulty(parent.Difficulty) {
 		syscall := makeSyscall()
 		prevInturnSigner := snap.getInturnSigner(number - 1)
 		if currentSpan, err := getCurrentSpanView(syscall, accounts.InternAddress(snap.SystemContracts.SlashManager)); err == nil {
 			if slashed, err := isSlashedView(syscall, accounts.InternAddress(snap.SystemContracts.SlashManager), prevInturnSigner, currentSpan); err == nil && !slashed {
-				if c.ChainConfig.IsZurich(number) {
-					header.Time += period
-				} else {
-					header.Time += 2
-				}
+				header.Time += 2
 			}
 		}
 	}
