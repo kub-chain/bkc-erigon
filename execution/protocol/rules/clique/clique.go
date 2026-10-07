@@ -427,29 +427,10 @@ func (c *Clique) Initialize(config *chain.Config, chain rules.ChainHeaderReader,
 
 	number := header.Number.Uint64()
 
-	// Prague (EIP-2935): install the history contract on the boundary block, then
-	// store the parent hash every Prague block. Both at block begin, as geth's
-	// state_processor does: the first write happens on the fork block itself.
-	if err := c.applyPrague(config, chain, header, st); err != nil {
-		return fmt.Errorf("Prague: %w", err)
-	}
-
 	// Lausanne hardfork: storage rewrite at exactly the fork block
 	if config.LausanneBlock != nil && config.IsLausanne(number) && number == *config.LausanneBlock {
 		if err := c.applyLausanneHardfork(chain, header, st, syscall); err != nil {
 			return fmt.Errorf("Lausanne hardfork: %w", err)
-		}
-	}
-
-	// London (KIP-1559) hardfork: StakeManagerV4 + StakeManagerStorageV4 at exactly
-	// the fork block. geth installs them in Finalize, after the user transactions and
-	// before the system transactions; installing at block begin, as Lausanne and
-	// Basel do here, only differs if a user transaction in the fork block itself
-	// calls either contract. The initKIP1559 system transaction that seeds the
-	// parameters is part of the block body and needs no engine support on import.
-	if config.LondonBlock != nil && number == config.LondonBlock.Uint64() && config.IsChaophraya(number) {
-		if err := c.applyLondonHardfork(chain, header, st, syscall); err != nil {
-			return fmt.Errorf("London hardfork: %w", err)
 		}
 	}
 
@@ -464,6 +445,26 @@ func (c *Clique) Initialize(config *chain.Config, chain rules.ChainHeaderReader,
 		c.baselValidatorId = validatorId
 		c.baselSuperNodeAddr = superNodeAddr
 		c.lock.Unlock()
+	}
+
+	// London (KIP-1559) hardfork: StakeManagerV4 + StakeManagerStorageV4 at exactly
+	// the fork block. geth installs them in Finalize, after the user transactions and
+	// before the system transactions; installing at block begin, as Lausanne and
+	// Basel do here, only differs if a user transaction in the fork block itself
+	// calls either contract. The initKIP1559 system transaction that seeds the
+	// parameters is part of the block body and needs no engine support on import.
+	if config.LondonBlock != nil && number == config.LondonBlock.Uint64() && config.IsChaophraya(number) {
+		if err := c.applyLondonHardfork(chain, header, st, syscall); err != nil {
+			return fmt.Errorf("London hardfork: %w", err)
+		}
+	}
+
+	// Prague (EIP-2935): install the history contract on the boundary block, then
+	// store the parent hash every Prague block. Both at block begin, before any
+	// transaction, as geth's state_processor does: the first write happens on the
+	// fork block itself.
+	if err := c.applyPrague(config, chain, header, st); err != nil {
+		return fmt.Errorf("Prague: %w", err)
 	}
 
 	return nil
