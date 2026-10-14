@@ -56,12 +56,12 @@ func ReadPrealloc(fileSys fs.FS, filename string) types.GenesisAlloc {
 var (
 	// to preserve same pointer in genesis.Config and Spec.Config, init once and reuse configs
 
-	mainnetChainConfig      = ReadChainConfig(chainspecs, "chainspecs/mainnet.json")
-	sepoliaChainConfig      = ReadChainConfig(chainspecs, "chainspecs/sepolia.json")
-	hoodiChainConfig        = ReadChainConfig(chainspecs, "chainspecs/hoodi.json")
-	gnosisChainConfig       = ReadChainConfig(chainspecs, "chainspecs/gnosis.json")
-	chiadoChainConfig       = ReadChainConfig(chainspecs, "chainspecs/chiado.json")
-	bloatnetChainConfig     = ReadChainConfig(chainspecs, "chainspecs/bloatnet.json")
+	mainnetChainConfig    = ReadChainConfig(chainspecs, "chainspecs/mainnet.json")
+	sepoliaChainConfig    = ReadChainConfig(chainspecs, "chainspecs/sepolia.json")
+	hoodiChainConfig      = ReadChainConfig(chainspecs, "chainspecs/hoodi.json")
+	gnosisChainConfig     = ReadChainConfig(chainspecs, "chainspecs/gnosis.json")
+	chiadoChainConfig     = ReadChainConfig(chainspecs, "chainspecs/chiado.json")
+	bloatnetChainConfig   = ReadChainConfig(chainspecs, "chainspecs/bloatnet.json")
 	bkcMainnetChainConfig = ReadChainConfig(chainspecs, "chainspecs/bkc-mainnet.json")
 	bkcTestnetChainConfig = ReadChainConfig(chainspecs, "chainspecs/bkc-testnet.json")
 	bkcDevnetChainConfig  = ReadChainConfig(chainspecs, "chainspecs/bkc-devnet.json")
