@@ -318,6 +318,18 @@ func (c *Clique) Prepare(chain rules.ChainHeaderReader, header *types.Header, ib
 	}
 	header.Extra = header.Extra[:ExtraVanity]
 
+	// From London on, the vanity carries the KIP-1559 parameters the block is
+	// priced with, which verifyKIP1559Header checks the base fee against.
+	if misc.UsesKIP1559(c.ChainConfig) && c.ChainConfig.IsLondon(number) {
+		parent := chain.GetHeader(header.ParentHash, number-1)
+		if parent == nil {
+			return errors.New("prepare: unknown parent")
+		}
+		if err := putKIP1559Vanity(header.Extra, c.nextKIP1559Params(parent)); err != nil {
+			return err
+		}
+	}
+
 	makeSyscall := func() rules.SystemCall {
 		return func(contract accounts.Address, data []byte) ([]byte, error) {
 			parent := chain.GetHeader(header.ParentHash, number-1)

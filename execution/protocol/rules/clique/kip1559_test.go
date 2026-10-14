@@ -31,6 +31,7 @@ import (
 	"github.com/erigontech/erigon/db/kv/dbcfg"
 	"github.com/erigontech/erigon/db/kv/memdb"
 	"github.com/erigontech/erigon/execution/chain"
+	"github.com/erigontech/erigon/execution/protocol/misc"
 	"github.com/erigontech/erigon/execution/protocol/params"
 	"github.com/erigontech/erigon/execution/protocol/rules/clique/hardfork/london"
 	"github.com/erigontech/erigon/execution/state"
@@ -123,38 +124,31 @@ func TestKIP1559ParamsLookup(t *testing.T) {
 	grandparent := common.HexToHash("0xbb")
 	parent := &types.Header{Number: *uint256.NewInt(20), ParentHash: grandparent}
 
-	_, _, ok := c.kip1559Params(parent)
-	require.False(t, ok, "nothing recorded: the verifier must not guess")
+	_, ok := c.kip1559Params(parent)
+	require.False(t, ok, "nothing recorded: no parameters to price the child with")
 
 	c.kip1559ParamsCache.Add(parent.Hash(), kip1559Read{
 		elasticity: big.NewInt(4),
 		baseFee:    big.NewInt(31_000_000_000),
 		denom:      big.NewInt(50),
 	})
-	p, prevKnown, ok := c.kip1559Params(parent)
+	p, ok := c.kip1559Params(parent)
 	require.True(t, ok)
-	require.False(t, prevKnown)
 	require.Equal(t, uint64(4), p.ElasticityMultiplier)
 	require.Equal(t, uint64(50), p.BaseFeeChangeDenominator)
 	require.Equal(t, uint64(31_000_000_000), p.MinBaseFee.Uint64())
 	require.Equal(t, uint64(31_000_000_000), p.InitialBaseFee.Uint64())
-	require.Zero(t, p.PrevElasticityMultiplier)
 
-	// A failed or zero previous read is known but carries no elasticity: geth
-	// leaves prevElasticity at 0 then, which means "no rescale".
-	c.kip1559ParamsCache.Add(grandparent, kip1559Read{})
-	p, prevKnown, _ = c.kip1559Params(parent)
-	require.True(t, prevKnown)
-	require.Zero(t, p.PrevElasticityMultiplier)
-
+	// The grandparent's record plays no part: the gas limit is not rescaled when
+	// governance changes the elasticity.
 	c.kip1559ParamsCache.Add(grandparent, kip1559Read{elasticity: big.NewInt(2)})
-	p, _, _ = c.kip1559Params(parent)
-	require.Equal(t, uint64(2), p.PrevElasticityMultiplier)
+	p2, _ := c.kip1559Params(parent)
+	require.Equal(t, p, p2)
 
 	// Failed reads fall back to the seeded defaults, parameter by parameter.
 	other := &types.Header{Number: *uint256.NewInt(30)}
 	c.kip1559ParamsCache.Add(other.Hash(), kip1559Read{denom: big.NewInt(25)})
-	p, _, _ = c.kip1559Params(other)
+	p, _ = c.kip1559Params(other)
 	require.Equal(t, uint64(params.ElasticityMultiplier), p.ElasticityMultiplier)
 	require.Equal(t, uint64(params.InitialBaseFee), p.MinBaseFee.Uint64())
 	require.Equal(t, uint64(25), p.BaseFeeChangeDenominator)
@@ -163,7 +157,7 @@ func TestKIP1559ParamsLookup(t *testing.T) {
 // TestRecordKIP1559ParamsReadsBlockPostState pins down which state and block
 // context the parameters for block N come from: the post-state of N-1, read with
 // N-1 as the EVM block context, as geth's eth_call at N-1 does. Finalize(N-1)
-// records them under N-1's hash, which is where verifying N looks them up.
+// records them under N-1's hash, which is where pricing N looks them up.
 func TestRecordKIP1559ParamsReadsBlockPostState(t *testing.T) {
 	const londonBlock = 10
 	c := newLondonTestEngine(t, londonBlock)
@@ -193,8 +187,8 @@ func TestRecordKIP1559ParamsReadsBlockPostState(t *testing.T) {
 	})
 	require.Equal(t, []uint64{20, 20, 20}, contexts, "every read runs with the block itself as context")
 
-	// Verifying the child (block 21) looks the record up under its parent, header.
-	p, _, ok := c.kip1559Params(header)
+	// Pricing the child (block 21) looks the record up under its parent, header.
+	p, ok := c.kip1559Params(header)
 	require.True(t, ok)
 	require.Equal(t, uint64(2), p.ElasticityMultiplier)
 	require.Equal(t, uint64(40_000_000_000), p.MinBaseFee.Uint64())
@@ -203,7 +197,7 @@ func TestRecordKIP1559ParamsReadsBlockPostState(t *testing.T) {
 
 // TestRecordKIP1559ParamsSkipsFailedReads: after London StakeManager always has the
 // params, so a failed read must not be cached as "use the defaults" -- that would
-// reject a valid next header until restart. The verifier then sees no record.
+// price the next block with the defaults until restart. Pricing then sees no record.
 func TestRecordKIP1559ParamsSkipsFailedReads(t *testing.T) {
 	c := newLondonTestEngine(t, 10)
 	header := &types.Header{Number: *uint256.NewInt(20), ParentHash: common.HexToHash("0xaa")}
@@ -215,6 +209,37 @@ func TestRecordKIP1559ParamsSkipsFailedReads(t *testing.T) {
 		return nil, errors.New("state not available")
 	}
 	c.recordKIP1559Params(nil, header, state.New(state.NewNoopReader()), failing)
-	_, _, ok := c.kip1559Params(header)
+	_, ok := c.kip1559Params(header)
 	require.False(t, ok, "a failed read after London is not recorded")
+}
+
+// TestKIP1559VanityRoundTrip checks that what Prepare writes into the vanity is
+// what verifyKIP1559Header reads back, in geth's layout.
+func TestKIP1559VanityRoundTrip(t *testing.T) {
+	cfg := newLondonTestEngine(t, 5).ChainConfig
+
+	parent := &types.Header{Number: *uint256.NewInt(20)}
+	p := misc.DefaultBaseFeeParams(cfg, 20)
+	p.MinBaseFee = uint256.NewInt(35_169_262_364)
+	p.ElasticityMultiplier = 2
+	p.BaseFeeChangeDenominator = 8
+
+	extra := make([]byte, ExtraVanity+ExtraSeal)
+	require.NoError(t, putKIP1559Vanity(extra, p))
+	// geth: floor uint128 [0:16], elasticity uint64 [16:24], denominator uint64 [24:32].
+	require.Equal(t, common.FromHex("0x00000000000000000000000830405b1c"+"0000000000000002"+"0000000000000008"), extra[:ExtraVanity])
+
+	got := kip1559ParamsFromVanity(cfg, parent, extra)
+	require.Equal(t, uint64(2), got.ElasticityMultiplier)
+	require.Equal(t, uint64(8), got.BaseFeeChangeDenominator)
+	require.Equal(t, uint64(35_169_262_364), got.MinBaseFee.Uint64())
+	require.Equal(t, uint64(35_169_262_364), got.InitialBaseFee.Uint64())
+
+	// A zero vanity keeps the chain defaults.
+	def := kip1559ParamsFromVanity(cfg, parent, make([]byte, ExtraVanity))
+	require.Equal(t, misc.DefaultBaseFeeParams(cfg, 20), def)
+
+	// A floor wider than the 16 bytes is refused rather than truncated.
+	p.MinBaseFee = new(uint256.Int).Lsh(uint256.NewInt(1), 128)
+	require.Error(t, putKIP1559Vanity(extra, p))
 }

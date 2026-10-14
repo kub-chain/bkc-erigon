@@ -169,28 +169,88 @@ func TestKIP1559DevnetPair(t *testing.T) {
 	}
 }
 
-// TestKIP1559ElasticityRescale checks the gas limit rescale when governance
-// changes the elasticity after the fork.
-func TestKIP1559ElasticityRescale(t *testing.T) {
+// TestKIP1559ElasticityChangeKeepsGasLimit checks that an elasticity set by
+// governance after the fork does not rescale the gas limit: whatever the
+// elasticity, a block keeps the usual per-block bound around its parent's.
+func TestKIP1559ElasticityChangeKeepsGasLimit(t *testing.T) {
 	cfg := bkcConfig(5)
 	parent := &types.Header{
 		Number:   *uint256.NewInt(10),
-		GasLimit: 10000000,
-		GasUsed:  0,
+		GasLimit: 60_000_000,
+		GasUsed:  30_000_000,
 		BaseFee:  uint256.NewInt(params.InitialBaseFee),
 	}
+	for _, elasticity := range []uint64{1, 2, 4} {
+		p := kipParams(elasticity)
+		for _, tc := range []struct {
+			gasLimit uint64
+			ok       bool
+		}{
+			{60_000_000, true},
+			{60_058_592, true},  // Upper limit
+			{60_058_593, false}, // Upper limit +1
+			{59_941_408, true},  // Lower limit
+			{59_941_407, false}, // Lower limit -1
+			{60_000_000 * 2, false},
+			{60_000_000 / 2, false},
+		} {
+			header := &types.Header{Number: *uint256.NewInt(11), GasLimit: tc.gasLimit}
+			header.BaseFee = CalcBaseFeeWithParams(cfg, parent, p)
+			err := VerifyEip1559HeaderWithParams(cfg, parent, header, p, false)
+			if tc.ok && err != nil {
+				t.Errorf("elasticity %d, gas limit %d: expected valid header: %v", elasticity, tc.gasLimit, err)
+			}
+			if !tc.ok && err == nil {
+				t.Errorf("elasticity %d, gas limit %d: expected invalid header", elasticity, tc.gasLimit)
+			}
+		}
+	}
+}
+
+// TestKIP1559FloorChangeTakesEffectAtOnce checks that the block carrying a new
+// base fee floor starts from that floor, whichever way it moved, and that the
+// following blocks move from it at 1/denominator again. Same cases as geth's
+// TestFloorChangeTakesEffectAtOnce.
+func TestKIP1559FloorChangeTakesEffectAtOnce(t *testing.T) {
+	gwei := func(n uint64) *uint256.Int { return uint256.NewInt(n * 1_000_000_000) }
+	vanity := func(floor *uint256.Int) []byte {
+		extra := make([]byte, 32+65)
+		b := floor.Bytes32()
+		copy(extra[:16], b[16:])
+		return extra
+	}
+	tests := []struct {
+		parentFloor, floor, parentBaseFee *uint256.Int
+		parentGasUsed                     uint64
+		want                              *uint256.Int
+	}{
+		{gwei(90), gwei(30), gwei(90), 0, gwei(30)},                                // floor lowered: drop to it at once
+		{gwei(30), gwei(90), gwei(35), 0, gwei(90)},                                // floor raised
+		{gwei(30), gwei(40), gwei(80), 20_000_000, gwei(40)},                       // floor raised below a loaded base fee
+		{gwei(30), gwei(30), gwei(90), 0, uint256.NewInt(89_100_000_000)},          // unchanged floor: -1% (D=100)
+		{gwei(30), gwei(30), gwei(90), 20_000_000, uint256.NewInt(90_900_000_000)}, // unchanged floor: +1%
+	}
+	cfg := bkcConfig(5)
+	for i, tc := range tests {
+		p := kipParams(2)
+		p.BaseFeeChangeDenominator = 100
+		p.MinBaseFee = tc.floor
+		parent := &types.Header{
+			Number:   *uint256.NewInt(32),
+			GasLimit: 20_000_000,
+			GasUsed:  tc.parentGasUsed,
+			BaseFee:  tc.parentBaseFee,
+			Extra:    vanity(tc.parentFloor),
+		}
+		if have := CalcBaseFeeWithParams(cfg, parent, p); !have.Eq(tc.want) {
+			t.Errorf("test %d: have %v want %v", i, have, tc.want)
+		}
+	}
+	// A parent without the floor in its vanity (zero) takes the usual path.
 	p := kipParams(2)
-	p.PrevElasticityMultiplier = 1
-	header := &types.Header{
-		Number:   *uint256.NewInt(11),
-		GasLimit: 20000000, // 1 -> 2 doubles the limit so the target stays put
-		BaseFee:  uint256.NewInt(params.InitialBaseFee),
-	}
-	if err := VerifyEip1559HeaderWithParams(cfg, parent, header, p, false); err != nil {
-		t.Fatalf("rescaled limit rejected: %v", err)
-	}
-	p.PrevElasticityMultiplier = 0 // unknown/unchanged: no rescale
-	if err := VerifyEip1559HeaderWithParams(cfg, parent, header, p, false); err == nil {
-		t.Fatal("doubled limit accepted without a rescale")
+	p.MinBaseFee = gwei(30)
+	parent := &types.Header{Number: *uint256.NewInt(32), GasLimit: 20_000_000, BaseFee: gwei(90), Extra: make([]byte, 32+65)}
+	if have, want := CalcBaseFeeWithParams(cfg, parent, p), uint256.NewInt(89_100_000_000); !have.Eq(want) {
+		t.Errorf("zero vanity: have %v want %v", have, want)
 	}
 }

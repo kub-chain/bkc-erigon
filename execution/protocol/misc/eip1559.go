@@ -42,10 +42,6 @@ import (
 type BaseFeeParams struct {
 	ElasticityMultiplier     uint64
 	BaseFeeChangeDenominator uint64
-	// PrevElasticityMultiplier is the elasticity in force one block earlier, used
-	// to rescale the parent gas limit when governance changes the elasticity after
-	// the fork. 0 means unknown or unchanged: no rescale.
-	PrevElasticityMultiplier uint64
 	// InitialBaseFee is the base fee of the first EIP-1559 block.
 	InitialBaseFee *uint256.Int
 	// MinBaseFee is the floor the base fee never falls below. nil means no floor.
@@ -93,10 +89,9 @@ func VerifyEip1559HeaderWithParams(config *chain.Config, parent, header *types.H
 		if !config.IsLondon(parent.Number.Uint64()) {
 			// Fork activation: rescale by the elasticity so the gas target stays continuous.
 			parentGasLimit = parent.GasLimit * p.ElasticityMultiplier
-		} else if p.PrevElasticityMultiplier != 0 && p.PrevElasticityMultiplier != p.ElasticityMultiplier {
-			// Elasticity changed after the fork: rescale by new/old for the same reason.
-			parentGasLimit = parent.GasLimit * p.ElasticityMultiplier / p.PrevElasticityMultiplier
 		}
+		// A governance change of the elasticity does not rescale the gas limit: only
+		// the gas target (gasLimit / elasticity) moves.
 		if err := VerifyGaslimit(parentGasLimit, header.GasLimit); err != nil {
 			return err
 		}
@@ -198,6 +193,15 @@ func CalcBaseFeeWithParams(config *chain.Config, parent *types.Header, p BaseFee
 	// If the current block is the first EIP-1559 block, return the InitialBaseFee.
 	if !config.IsLondon(parent.Number.Uint64()) {
 		return new(uint256.Int).Set(p.InitialBaseFee)
+	}
+	// KIP-1559: when governance changes the base fee floor, the block that first
+	// carries the new floor starts from it directly instead of moving towards it
+	// at 1/denominator per block. The parent's floor is in its extra-data vanity
+	// [0:16] (see clique Prepare).
+	if UsesKIP1559(config) && p.MinBaseFee != nil && len(parent.Extra) >= 16 {
+		if parentFloor := new(uint256.Int).SetBytes(parent.Extra[:16]); !parentFloor.IsZero() && !parentFloor.Eq(p.MinBaseFee) {
+			return new(uint256.Int).Set(p.MinBaseFee)
+		}
 	}
 
 	var (

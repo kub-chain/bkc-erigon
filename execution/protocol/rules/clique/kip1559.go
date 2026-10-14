@@ -18,6 +18,7 @@ package clique
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"math/big"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/erigontech/erigon/db/consensuschain"
 	"github.com/erigontech/erigon/db/kv"
 	"github.com/erigontech/erigon/db/services"
+	"github.com/erigontech/erigon/execution/chain"
 	"github.com/erigontech/erigon/execution/protocol"
 	"github.com/erigontech/erigon/execution/protocol/misc"
 	"github.com/erigontech/erigon/execution/protocol/rules"
@@ -46,8 +48,7 @@ var (
 )
 
 // kip1559Read holds the raw KIP-1559 values StakeManager returned. A nil field
-// means the call failed or returned zero, which geth treats as "use the default"
-// for the current block but as "unknown" when it is the previous elasticity.
+// means the call failed or returned zero, which geth treats as "use the default".
 type kip1559Read struct {
 	elasticity *big.Int
 	baseFee    *big.Int
@@ -56,35 +57,27 @@ type kip1559Read struct {
 
 // Which state geth prices a block with.
 //
-// geth's verifyCascadingFields calls GetActive*(ctx, header, ...) for block N,
-// and the contract client runs that eth_call at header.ParentHash -- so at the
-// post-state of N-1, with N-1 as the EVM block context. The previous
-// elasticity comes from GetActive*(ctx, parent), i.e. the post-state of N-2.
-// Block building (EIP1559Config) reads the same state for the block it builds.
+// geth reads GetActive*() at the post-state of N-1, with N-1 as the EVM block
+// context, to price block N, and writes the values into the vanity of N (see
+// putKIP1559Vanity). Verifying a header reads them back from its vanity, so the
+// reads here only serve pricing outside execution: block building, txpool, RPC.
 //
-// A header verifier here has no state at all, but Finalize of block B runs on
-// the post-state of B. So Finalize(B) performs exactly the reads geth will use
-// to verify B+1, and records them under B's hash. Verifying N then looks up the
-// read recorded under N-1 and the previous elasticity under N-2.
-//
-// The record only exists for blocks this node executed. After a restart, or
-// while the header stage runs ahead of execution during bulk sync, it is
-// missing, and the verifier falls back to the state-free checks rather than
-// guess: guessing is what geth's 6a5682b58 shows splits the chain.
+// Finalize of block B runs on the post-state of B, so Finalize(B) performs
+// exactly the reads geth makes to build B+1, and records them under B's hash.
+// After a restart, or for a block that fell out of the cache, NextBaseFeeParams
+// makes the same reads on demand.
 //
 // StakeManager is taken from snapshot(B), which is the snapshot geth uses when
-// verifying B+1. The previous elasticity recorded under N-2 used snapshot(N-2)
-// where geth uses snapshot(N-1); the two only differ if header N-1 announces a
-// new StakeManager address.
+// building B+1.
 
 // recordKIP1559Params performs the KIP-1559 reads for the block after header and
 // stores them under header's hash. st must be the post-state of header, read with
 // header as the EVM block context, as geth's eth_call at header's hash does.
 func (c *Clique) recordKIP1559Params(chain rules.ChainHeaderReader, header *types.Header, st *state.IntraBlockState, syscall rules.SysCallCustom) {
 	number := header.Number.Uint64()
-	// Only BKC chains, and only blocks whose record a London header will consume:
-	// verifying N reads the records under N-1 and N-2.
-	if !misc.UsesKIP1559(c.ChainConfig) || c.ChainConfig.LondonBlock == nil || number+2 < c.ChainConfig.LondonBlock.Uint64() || number == 0 {
+	// Only BKC chains, and only blocks whose record pricing a London block will
+	// consume: building, txpool and RPC price block N with the record under N-1.
+	if !misc.UsesKIP1559(c.ChainConfig) || c.ChainConfig.LondonBlock == nil || number+1 < c.ChainConfig.LondonBlock.Uint64() || number == 0 {
 		return
 	}
 	hash := header.Hash()
@@ -104,10 +97,9 @@ func (c *Clique) recordKIP1559Params(chain rules.ChainHeaderReader, header *type
 		read.denom = readPositive(syscall, stakeManager, selGetActiveBaseFeeChangeDenominator, st, header)
 	}
 	// From the London block on, StakeManager always has the KIP-1559 params, so a
-	// missing value is a read that failed, not a default. Caching it would make the
-	// verifier price the next block with the chain defaults and reject a valid
-	// header until restart; leave the record out so the check falls back to the
-	// state-free one, and a later read can fill it in.
+	// missing value is a read that failed, not a default. Caching it would price
+	// the next block with the chain defaults until restart; leave the record out
+	// so a later read can fill it in.
 	if number >= c.ChainConfig.LondonBlock.Uint64() && (read.elasticity == nil || read.baseFee == nil || read.denom == nil) {
 		c.logger.Warn("[Clique] KIP-1559: params read failed, not recording", "number", number,
 			"elasticity", read.elasticity, "baseFee", read.baseFee, "denom", read.denom)
@@ -138,15 +130,13 @@ func readPositive(syscall rules.SysCallCustom, contract common.Address, selector
 	return v
 }
 
-// kip1559Params returns the parameters geth verifies the child of parent with, as
+// kip1559Params returns the parameters the child of parent is priced with, as
 // Finalize(parent) recorded them.
-// ok is false when this node did not record them. prevKnown is false when the
-// previous elasticity is unknown, in which case the gas limit cannot be checked
-// across a governance change of the elasticity.
-func (c *Clique) kip1559Params(parent *types.Header) (p misc.BaseFeeParams, prevKnown bool, ok bool) {
+// ok is false when this node did not record them.
+func (c *Clique) kip1559Params(parent *types.Header) (p misc.BaseFeeParams, ok bool) {
 	read, ok := c.kip1559ParamsCache.Get(parent.Hash())
 	if !ok {
-		return misc.BaseFeeParams{}, false, false
+		return misc.BaseFeeParams{}, false
 	}
 	p = misc.DefaultBaseFeeParams(c.ChainConfig, parent.Number.Uint64())
 	if read.elasticity != nil {
@@ -164,12 +154,7 @@ func (c *Clique) kip1559Params(parent *types.Header) (p misc.BaseFeeParams, prev
 	if read.denom != nil {
 		p.BaseFeeChangeDenominator = read.denom.Uint64()
 	}
-
-	prev, prevKnown := c.kip1559ParamsCache.Get(parent.ParentHash)
-	if prevKnown && prev.elasticity != nil {
-		p.PrevElasticityMultiplier = prev.elasticity.Uint64()
-	}
-	return p, prevKnown, true
+	return p, true
 }
 
 var _ misc.BaseFeeParamsSource = (*Clique)(nil)
@@ -189,7 +174,7 @@ func (c *Clique) NextBaseFeeParams(ctx context.Context, tx kv.TemporalTx, blockR
 	if !misc.UsesKIP1559(c.ChainConfig) {
 		return misc.BaseFeeParams{}, false
 	}
-	if p, _, ok := c.kip1559Params(parent); ok {
+	if p, ok := c.kip1559Params(parent); ok {
 		return p, true
 	}
 	if tx == nil || blockReader == nil {
@@ -199,8 +184,7 @@ func (c *Clique) NextBaseFeeParams(ctx context.Context, tx kv.TemporalTx, blockR
 		c.logger.Debug("[Clique] KIP-1559: on-demand read failed, using defaults", "number", parent.Number.Uint64(), "err", err)
 		return misc.BaseFeeParams{}, false
 	}
-	p, _, ok := c.kip1559Params(parent)
-	return p, ok
+	return c.kip1559Params(parent)
 }
 
 // readKIP1559ParamsAt makes the reads Finalize(parent) would have made -- on the
@@ -232,4 +216,55 @@ func (c *Clique) readKIP1559ParamsAt(ctx context.Context, tx kv.TemporalTx, bloc
 	chain := consensuschain.NewReader(c.ChainConfig, tx, blockReader, c.logger)
 	c.recordKIP1559Params(chain, parent, st, syscall)
 	return nil
+}
+
+// KIP-1559 parameters in the extra-data vanity, from London on: base fee floor
+// [0:16] (uint128), elasticity multiplier [16:24] and base fee change
+// denominator [24:32] (uint64), all big-endian. Prepare writes the values the
+// block is priced with, and verifyKIP1559Header prices it with them, so header
+// verification needs no contract state (same layout as geth's clique).
+
+// nextKIP1559Params returns the parameters the child of parent is priced with by
+// block building: the record Finalize(parent) made, which CalcBaseFeeFor has
+// filled on demand before Prepare runs, else the chain defaults CalcBaseFeeFor
+// falls back to.
+func (c *Clique) nextKIP1559Params(parent *types.Header) misc.BaseFeeParams {
+	if p, ok := c.kip1559Params(parent); ok {
+		return p
+	}
+	c.logger.Warn("[Clique] KIP-1559: params not recorded for the parent, building with the chain defaults",
+		"number", parent.Number.Uint64()+1, "parent", parent.Hash())
+	return misc.DefaultBaseFeeParams(c.ChainConfig, parent.Number.Uint64())
+}
+
+// putKIP1559Vanity writes p into the vanity of extra, which must hold at least
+// ExtraVanity bytes.
+func putKIP1559Vanity(extra []byte, p misc.BaseFeeParams) error {
+	if p.MinBaseFee.BitLen() > 128 {
+		return fmt.Errorf("kip1559: base fee floor %v does not fit the vanity", p.MinBaseFee)
+	}
+	clear(extra[:ExtraVanity])
+	floor := p.MinBaseFee.Bytes32()
+	copy(extra[0:16], floor[16:])
+	binary.BigEndian.PutUint64(extra[16:24], p.ElasticityMultiplier)
+	binary.BigEndian.PutUint64(extra[24:32], p.BaseFeeChangeDenominator)
+	return nil
+}
+
+// kip1559ParamsFromVanity returns the parameters in the vanity of extra, which
+// must hold at least ExtraVanity bytes. A zero field keeps the chain default.
+func kip1559ParamsFromVanity(config *chain.Config, parent *types.Header, extra []byte) misc.BaseFeeParams {
+	p := misc.DefaultBaseFeeParams(config, parent.Number.Uint64())
+	if floor := new(uint256.Int).SetBytes(extra[0:16]); !floor.IsZero() {
+		// The one value is both the base fee of the fork block and the floor afterwards.
+		p.InitialBaseFee = floor
+		p.MinBaseFee = new(uint256.Int).Set(floor)
+	}
+	if elasticity := binary.BigEndian.Uint64(extra[16:24]); elasticity > 0 {
+		p.ElasticityMultiplier = elasticity
+	}
+	if denom := binary.BigEndian.Uint64(extra[24:32]); denom > 0 {
+		p.BaseFeeChangeDenominator = denom
+	}
+	return p
 }

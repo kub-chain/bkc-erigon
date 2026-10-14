@@ -18,7 +18,6 @@ package clique
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"time"
 
@@ -162,26 +161,16 @@ func (c *Clique) verifyHeader(chain rules.ChainHeaderReader, header *types.Heade
 }
 
 // verifyKIP1559Header checks the header's base fee and gas limit against the
-// KIP-1559 parameters geth prices it with. Those live in contract state, which a
-// header verifier does not have; they are recorded by Finalize of the parent
-// (see kip1559.go). Without that record only the state-free check is possible:
-// guessing the parameters is what splits the chain.
+// KIP-1559 parameters the producer put in the extra-data vanity (see Prepare),
+// as geth does, so no contract state is needed.
 func (c *Clique) verifyKIP1559Header(chain rules.ChainHeaderReader, parent, header *types.Header) error {
 	if !misc.UsesKIP1559(chain.Config()) {
 		return misc.VerifyEip1559Header(chain.Config(), parent, header, false)
 	}
-	p, prevKnown, ok := c.kip1559Params(parent)
-	if !ok {
-		if header.BaseFee == nil {
-			return errors.New("header is missing baseFee")
-		}
-		c.logger.Trace("[Clique] KIP-1559 parameters not recorded, skipping baseFee check", "number", header.Number)
-		return nil
+	if len(header.Extra) < ExtraVanity {
+		return errMissingVanity
 	}
-	// The gas limit can only be bounded when the previous elasticity is known, or
-	// when this is the fork block, whose rescale does not depend on it.
-	skipGasLimit := !prevKnown && chain.Config().IsLondon(parent.Number.Uint64())
-	return misc.VerifyEip1559HeaderWithParams(chain.Config(), parent, header, p, skipGasLimit)
+	return misc.VerifyEip1559HeaderWithParams(chain.Config(), parent, header, kip1559ParamsFromVanity(chain.Config(), parent, header.Extra), false)
 }
 
 func (c *Clique) getVoteAddrFromHeader(header *types.Header) common.Address {
