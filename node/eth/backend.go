@@ -396,6 +396,16 @@ func New(ctx context.Context, stack *node.Node, config *ethconfig.Config, logger
 	setDefaultMinerGasLimit(config, chainConfig)
 	setBorDefaultTxPoolPriceLimit(&config.TxPool, chainConfig, logger)
 
+	if chainConfig.Clique != nil {
+		// Print the BKC chain configuration banner in the same layout as BKC go-ethereum.
+		logger.Info("")
+		logger.Info(strings.Repeat("-", 153))
+		for _, line := range strings.Split(chainConfig.Description(), "\n") {
+			logger.Info(line)
+		}
+		logger.Info(strings.Repeat("-", 153))
+		logger.Info("")
+	}
 	logger.Info("Initialised chain configuration", "config", chainConfig, "genesis", genesis.Hash())
 	if dbg.OnlyCreateDB {
 		logger.Info("done")
