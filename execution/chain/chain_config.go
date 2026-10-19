@@ -226,7 +226,7 @@ func (c *Config) String() string {
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "{ChainID: %v, Terminal Total Difficulty: %v", c.ChainID, c.TerminalTotalDifficulty)
+	fmt.Fprintf(&b, "{ChainID: %v", c.ChainID)
 	if c.ShanghaiTime != nil {
 		fmt.Fprintf(&b, ", Shapella: %v", timestampToTime(c.ShanghaiTime.Int64()))
 	}

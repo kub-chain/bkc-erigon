@@ -36,7 +36,7 @@ func (c *Config) Description() string {
 	}
 	fmt.Fprintf(&b, "Chain ID:  %v (%s)\n", c.ChainID, network)
 	if c.Clique != nil {
-		b.WriteString("Consensus: Clique (proof-of-authority)\n")
+		b.WriteString("Consensus: Clique (kubchain-proof-of-stake)\n")
 	} else {
 		fmt.Fprintf(&b, "Consensus: %s\n", c.getEngine())
 	}
@@ -77,19 +77,23 @@ func (c *Config) Description() string {
 	if c.MuirGlacierBlock != nil {
 		fmt.Fprintf(&b, " - Muir Glacier:                #%-8v\n", c.MuirGlacierBlock)
 	}
-	fmt.Fprintf(&b, " - Berlin:                      #%-8v\n", c.BerlinBlock)
-	fmt.Fprintf(&b, " - London:                      #%-8v\n", c.LondonBlock)
+	if c.BerlinBlock != nil {
+		fmt.Fprintf(&b, " - Berlin:                      #%-8v\n", c.BerlinBlock)
+	}
+	if c.LondonBlock != nil {
+		fmt.Fprintf(&b, " - London:                      #%-8v\n", c.LondonBlock)
+	}
 	if c.ArrowGlacierBlock != nil {
 		fmt.Fprintf(&b, " - Arrow Glacier:               #%-8v\n", c.ArrowGlacierBlock)
 	}
 	if c.GrayGlacierBlock != nil {
 		fmt.Fprintf(&b, " - Gray Glacier:                #%-8v\n", c.GrayGlacierBlock)
 	}
-	b.WriteString("\n")
 
-	b.WriteString("Hard forks (timestamp based):\n")
+	// The timestamp-based section is only printed when a timestamp fork is set.
+	var tb strings.Builder
 	if c.ShanghaiTime != nil {
-		fmt.Fprintf(&b, " - Shanghai:                    @%-10v\n", c.ShanghaiTime)
+		fmt.Fprintf(&tb, " - Shanghai:                    @%-10v\n", c.ShanghaiTime)
 	}
 	// Blob parameters come from the blobSchedule keys GetBlobConfig reads, with
 	// the same Cancun/Prague defaults.
@@ -116,7 +120,11 @@ func (c *Config) Description() string {
 		if v, ok := c.BlobSchedule[f.key]; ok {
 			blob = v
 		}
-		fmt.Fprintf(&b, " - %-29s@%-10v blob: (%s)\n", f.name+":", f.time, blobConfigString(blob))
+		fmt.Fprintf(&tb, " - %-29s@%-10v blob: (%s)\n", f.name+":", f.time, blobConfigString(blob))
+	}
+	if tb.Len() > 0 {
+		b.WriteString("\nHard forks (timestamp based):\n")
+		b.WriteString(tb.String())
 	}
 
 	// On BKC, London is KIP-1559. These are only the seed values: the London
