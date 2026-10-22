@@ -57,8 +57,8 @@ func TestBlockGasLimits(t *testing.T) {
 		gasLimit  uint64
 		ok        bool
 	}{
-		// Transitions from non-london to london. With an elasticity of 1 the
-		// parent gas limit is not rescaled at the fork.
+		// Transitions from non-london to london. The parent gas limit is not
+		// rescaled by the elasticity at the fork.
 		{20000000, 4, 20000000, true},  // No change
 		{20000000, 4, 20019530, true},  // Upper limit
 		{20000000, 4, 20019531, false}, // Upper +1
@@ -76,7 +76,7 @@ func TestBlockGasLimits(t *testing.T) {
 		{40000000, 5, 39960938, false}, // Lower limit -1
 	} {
 		parent := &types.Header{
-			GasUsed:  tc.pGasLimit, // == target with an elasticity of 1, so the base fee stays put
+			GasUsed:  tc.pGasLimit * 4 / 5, // == target at the default elasticity of 1250, so the base fee stays put
 			GasLimit: tc.pGasLimit,
 			BaseFee:  initial,
 			Number:   *uint256.NewInt(tc.pNum),
@@ -105,11 +105,12 @@ func TestCalcBaseFee(t *testing.T) {
 		parentGasUsed   uint64
 		expectedBaseFee uint64
 	}{
-		// With an elasticity of 1 the target is the gas limit, so the base fee can
-		// only hold or fall; the denominator of 100 bounds a step to 1%.
-		{params.InitialBaseFee, 20000000, 20000000, params.InitialBaseFee}, // usage == target
-		{params.InitialBaseFee, 20000000, 10000000, 29850000000},           // usage below target
-		{params.InitialBaseFee, 20000000, 18000000, 29970000000},           // usage slightly below target
+		// At the default elasticity of 1250 the target is 80% of the gas limit,
+		// 16M here; the denominator of 100 bounds a step to 1% down and, with 25%
+		// headroom above the target, 0.25% up.
+		{params.InitialBaseFee, 20000000, 16000000, params.InitialBaseFee}, // usage == target
+		{params.InitialBaseFee, 20000000, 10000000, 29887500000},           // usage below target
+		{params.InitialBaseFee, 20000000, 20000000, 30075000000},           // full block
 	}
 	for i, test := range tests {
 		parent := &types.Header{

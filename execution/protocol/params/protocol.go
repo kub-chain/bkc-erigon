@@ -146,10 +146,16 @@ const (
 	BaseFeeChangeDenominator           = 100         // Bounds the base fee to roughly 1% of change per block.
 	BaseFeeChangeDenominatorPostDelhi  = 16          // Bounds the amount the base fee can change between blocks post delhi hard fork for polygon networks.
 	BaseFeeChangeDenominatorPostBhilai = 64          // Bounds the amount the base fee can change between blocks post bhilai hard fork for polygon networks.
-	ElasticityMultiplier               = 1           // Gas target equals the gas limit, leaving block capacity as it was before the fork.
+	ElasticityMultiplier               = 1250        // 1.25 in per-mille: the gas target is 80% of the gas limit.
 	InitialBaseFee                     = 30000000000 // 30 Gwei. Also the floor: the base fee never falls below it.
-	BurnRatio                          = 150         // 15.0%, in hundredths of a percent.
-	BurnCap                            = 0           // 0 means burning is uncapped.
+
+	// ElasticityMultiplierDenominator is the scale of ElasticityMultiplier, which
+	// is in per-mille so that the gas target can be a fraction of the gas limit
+	// other than 1/n: 1000 is an elasticity of 1 (target = limit), 1250 one of
+	// 1.25 (target = 80% of the limit), 2000 one of 2 (target = half the limit).
+	ElasticityMultiplierDenominator = 1000
+	BurnRatio                       = 150 // 15.0%, in hundredths of a percent.
+	BurnCap                         = 0   // 0 means burning is uncapped.
 
 	MaxCodeSize              = 24576           // Maximum bytecode to permit for a contract
 	MaxCodeSizePostAhmedabad = 32768           // Maximum bytecode to permit for a contract post Ahmedabad hard fork (bor / polygon pos) (32KB)

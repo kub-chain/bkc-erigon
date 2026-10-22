@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/holiman/uint256"
 
@@ -40,6 +41,7 @@ import (
 // chains make configurable. Ethereum uses fixed values; BKC's KIP-1559 reads them
 // from its StakeManager contract every block.
 type BaseFeeParams struct {
+	// ElasticityMultiplier is in per-mille: gas target = gasLimit * 1000 / elasticity.
 	ElasticityMultiplier     uint64
 	BaseFeeChangeDenominator uint64
 	// InitialBaseFee is the base fee of the first EIP-1559 block.
@@ -84,15 +86,14 @@ func VerifyEip1559Header(config *chain.Config, parent, header *types.Header, ski
 // VerifyEip1559HeaderWithParams is VerifyEip1559Header with explicit base fee parameters.
 func VerifyEip1559HeaderWithParams(config *chain.Config, parent, header *types.Header, p BaseFeeParams, skipGasLimit bool) error {
 	if !skipGasLimit {
-		// Verify that the gas limit remains within allowed bounds
-		parentGasLimit := parent.GasLimit
-		if !config.IsLondon(parent.Number.Uint64()) {
-			// Fork activation: rescale by the elasticity so the gas target stays continuous.
-			parentGasLimit = parent.GasLimit * p.ElasticityMultiplier
-		}
-		// A governance change of the elasticity does not rescale the gas limit: only
-		// the gas target (gasLimit / elasticity) moves.
-		if err := VerifyGaslimit(parentGasLimit, header.GasLimit); err != nil {
+		// Verify that the gas limit remains within allowed bounds.
+		//
+		// Neither the fork nor a governance change of the elasticity rescales the
+		// gas limit: only the gas target (gasLimit * 1000 / elasticity) moves.
+		// Upstream multiplies the parent's limit by the elasticity at the fork to
+		// keep the target continuous; on BKC that would grow block capacity by the
+		// elasticity instead, 25% at 1250.
+		if err := VerifyGaslimit(parent.GasLimit, header.GasLimit); err != nil {
 			return err
 		}
 	}
@@ -205,7 +206,7 @@ func CalcBaseFeeWithParams(config *chain.Config, parent *types.Header, p BaseFee
 	}
 
 	var (
-		parentGasTarget          = parent.GasLimit / p.ElasticityMultiplier
+		parentGasTarget          = GasTarget(parent.GasLimit, p.ElasticityMultiplier)
 		parentGasTargetU256      = uint256.NewInt(parentGasTarget)
 		baseFeeChangeDenominator = uint256.NewInt(p.BaseFeeChangeDenominator)
 	)
@@ -236,6 +237,26 @@ func CalcBaseFeeWithParams(config *chain.Config, parent *types.Header, p BaseFee
 		}
 		return applyMinBaseFee(x, p.MinBaseFee)
 	}
+}
+
+// GasTarget returns the gas target of a block with the given gas limit, for an
+// elasticity in per-mille: gasLimit * 1000 / elasticity, rounded down.
+//
+// The elasticity comes from a header's vanity or from the contract, so it is
+// not trusted to be in range. A zero elasticity takes the default, a target
+// that does not fit in a uint64 saturates, and the target is never below 1:
+// CalcBaseFee divides by it.
+func GasTarget(gasLimit, elasticity uint64) uint64 {
+	if elasticity == 0 {
+		elasticity = params.ElasticityMultiplier
+	}
+	target := new(uint256.Int).SetUint64(gasLimit)
+	target.Mul(target, uint256.NewInt(params.ElasticityMultiplierDenominator))
+	target.Div(target, uint256.NewInt(elasticity))
+	if !target.IsUint64() {
+		return math.MaxUint64
+	}
+	return max(target.Uint64(), 1)
 }
 
 // applyMinBaseFee raises baseFee to floor when a floor is set.
