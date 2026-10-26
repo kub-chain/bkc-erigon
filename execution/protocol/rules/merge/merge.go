@@ -402,6 +402,15 @@ func (s *Merge) IsServiceTransaction(sender accounts.Address, syscall rules.Syst
 	return s.eth1Engine.IsServiceTransaction(sender, syscall)
 }
 
+// IsServiceTransactionInBlock implements rules.BlockServiceTxReader by deferring
+// to the eth1 engine; ok is false when that engine has no block-aware rule.
+func (s *Merge) IsServiceTransactionInBlock(sender, coinbase accounts.Address, blockNum uint64) (bool, bool) {
+	if br, ok := s.eth1Engine.(rules.BlockServiceTxReader); ok {
+		return br.IsServiceTransactionInBlock(sender, coinbase, blockNum)
+	}
+	return false, false
+}
+
 func (s *Merge) Initialize(config *chain.Config, chain rules.ChainHeaderReader, header *types.Header,
 	state *state.IntraBlockState, syscall rules.SysCallCustom, logger log.Logger, tracer *tracing.Hooks,
 ) error {

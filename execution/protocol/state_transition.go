@@ -165,7 +165,17 @@ func applyMessage(evm *vm.EVM, msg Message, gp *GasPool, refunds bool, gasBailou
 			ret, err := SysCallContractWithBlockContext(contract, data, evm.ChainConfig(), evm.IntraBlockState(), blockContext, true, evm.Config())
 			return ret, err
 		}
-		msg.SetIsFree(engine.IsServiceTransaction(msg.From(), syscall))
+		// Prefer the block-aware rule: evm.Context describes the block this txn is
+		// in, while engine state may describe another one (see
+		// rules.BlockServiceTxReader).
+		isService, ok := false, false
+		if br, isBlockReader := engine.(rules.BlockServiceTxReader); isBlockReader {
+			isService, ok = br.IsServiceTransactionInBlock(msg.From(), evm.Context.Coinbase, evm.Context.BlockNumber)
+		}
+		if !ok {
+			isService = engine.IsServiceTransaction(msg.From(), syscall)
+		}
+		msg.SetIsFree(isService)
 	}
 	st := NewStateTransition(evm, msg, gp)
 	st.noFeeBurnAndTip = noFeeBurnAndTip

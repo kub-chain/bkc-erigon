@@ -105,3 +105,46 @@ func TestIsServiceTransaction_NoChaophrayaFork(t *testing.T) {
 	require.False(t, engine.IsServiceTransaction(accounts.InternAddress(coinbaseAddr), nil),
 		"without a Chaophraya block there are no system transactions")
 }
+
+// TestIsServiceTransactionInBlock_IgnoresEngineState covers receipt
+// regeneration: an RPC call re-executes a historical block without calling
+// Initialize, so the engine still remembers whatever block sync executed last.
+// The block-aware rule must judge the txn by the block it is in, not by that
+// leftover state. Before the fix, eth_getBlockReceipts on BKC testnet block
+// 11366426 (4 blocks after Chaophraya) failed with "gas limit reached": its
+// system txn (gas=MaxUint64/2) was not marked free because its sender is not the
+// coinbase of the node's latest block.
+func TestIsServiceTransactionInBlock_IgnoresEngineState(t *testing.T) {
+	t.Parallel()
+
+	chaophraya := uint64(100)
+	cfg := &chain.Config{
+		ChainID:         big.NewInt(25925),
+		ChaophrayaBlock: &chaophraya,
+		Clique:          &chain.CliqueConfig{Period: 5, Epoch: 300, Span: 50},
+	}
+	engine := clique.New(cfg, memdb.NewTestDB(t, dbcfg.ChainDB), log.New())
+
+	latestCoinbase := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	oldCoinbase := accounts.InternAddress(common.HexToAddress("0x3333333333333333333333333333333333333333"))
+
+	// Sync has executed a later block with a different validator.
+	h := &types.Header{Number: *uint256.NewInt(500), Coinbase: latestCoinbase}
+	require.NoError(t, engine.Initialize(cfg, nil, h, nil, nil, log.New(), nil))
+
+	// The legacy, state-based rule gets the historical block wrong.
+	require.False(t, engine.IsServiceTransaction(oldCoinbase, nil),
+		"state-based rule compares against the latest block's coinbase")
+
+	isService, ok := engine.IsServiceTransactionInBlock(oldCoinbase, oldCoinbase, chaophraya+4)
+	require.True(t, ok)
+	require.True(t, isService, "system txn from its own block's coinbase must be free")
+
+	isService, ok = engine.IsServiceTransactionInBlock(oldCoinbase, accounts.InternAddress(latestCoinbase), chaophraya+4)
+	require.True(t, ok)
+	require.False(t, isService, "a sender that is not the block's coinbase is not a system txn")
+
+	isService, ok = engine.IsServiceTransactionInBlock(oldCoinbase, oldCoinbase, chaophraya-1)
+	require.True(t, ok)
+	require.False(t, isService, "the rule does not exist before Chaophraya")
+}
