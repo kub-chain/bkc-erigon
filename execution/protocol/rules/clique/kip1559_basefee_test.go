@@ -49,9 +49,9 @@ func TestNextBaseFeeParams(t *testing.T) {
 	// Nothing recorded, no state to read: unknown.
 	_, ok := c.NextBaseFeeParams(ctx, nil, nil, parent)
 	require.False(t, ok)
-	// ...so CalcBaseFeeFor prices with the defaults: elasticity 1, denominator 100,
-	// floor 30 gwei. Target 30M, used 10M: 50 gwei - 50*(20/30)/100 gwei.
-	require.Equal(t, uint64(49_666_666_667), misc.CalcBaseFeeFor(ctx, c.ChainConfig, c, nil, nil, parent).Uint64())
+	// ...so CalcBaseFeeFor prices with the defaults: elasticity 1250, denominator
+	// 100, floor 30 gwei. Target 24M, used 10M: 50 gwei - 50*(14/24)/100 gwei.
+	require.Equal(t, uint64(49_708_333_334), misc.CalcBaseFeeFor(ctx, c.ChainConfig, c, nil, nil, parent).Uint64())
 
 	// Governance raised the floor to 60 gwei and lowered the denominator to 10:
 	// the record Finalize(parent) made is what the child is priced with.
@@ -63,10 +63,10 @@ func TestNextBaseFeeParams(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, uint64(60_000_000_000), p.MinBaseFee.Uint64())
 	require.Equal(t, uint64(10), p.BaseFeeChangeDenominator)
-	// 50 - 50*(20/30)/10 = 46.67 gwei, lifted to the 60 gwei floor.
+	// 50 - 50*(14/24)/10 = 47.08 gwei, lifted to the 60 gwei floor.
 	require.Equal(t, uint64(60_000_000_000), misc.CalcBaseFeeFor(ctx, c.ChainConfig, c, nil, nil, parent).Uint64())
 	// CalcBaseFee alone still uses the defaults: the reason callers need CalcBaseFeeFor.
-	require.Equal(t, uint64(49_666_666_667), misc.CalcBaseFee(c.ChainConfig, parent).Uint64())
+	require.Equal(t, uint64(49_708_333_334), misc.CalcBaseFee(c.ChainConfig, parent).Uint64())
 }
 
 // TestNextBaseFeeParamsNonKIPChain: a clique chain without KIP-1559 has no

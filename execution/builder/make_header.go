@@ -22,7 +22,6 @@ package builder
 import (
 	"github.com/erigontech/erigon/execution/chain"
 	"github.com/erigontech/erigon/execution/protocol/misc"
-	"github.com/erigontech/erigon/execution/protocol/params"
 	"github.com/erigontech/erigon/execution/types"
 )
 
@@ -34,12 +33,11 @@ func MakeEmptyHeader(parent *types.Header, chainConfig *chain.Config, timestamp 
 	header.Time = timestamp
 
 	parentGasLimit := parent.GasLimit
-	// Set baseFee and GasLimit if we are on an EIP-1559 chain
+	// Set baseFee if we are on an EIP-1559 chain. The fork block keeps the gas
+	// limit: KIP-1559 does not rescale it by the elasticity (see
+	// misc.VerifyEip1559HeaderWithParams).
 	if chainConfig.IsLondon(header.Number.Uint64()) {
 		header.BaseFee = misc.CalcBaseFee(chainConfig, parent)
-		if !chainConfig.IsLondon(parent.Number.Uint64()) {
-			parentGasLimit = parent.GasLimit * params.ElasticityMultiplier
-		}
 	}
 	if targetGasLimit != nil {
 		header.GasLimit = misc.CalcGasLimit(parentGasLimit, *targetGasLimit)

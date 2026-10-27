@@ -17,6 +17,7 @@
 package misc
 
 import (
+	"math"
 	"math/big"
 	"testing"
 
@@ -48,7 +49,7 @@ func kipParams(elasticity uint64) BaseFeeParams {
 
 func TestKIP1559Defaults(t *testing.T) {
 	p := DefaultBaseFeeParams(bkcConfig(5), 0)
-	if p.ElasticityMultiplier != 1 || p.BaseFeeChangeDenominator != 100 ||
+	if p.ElasticityMultiplier != 1250 || p.BaseFeeChangeDenominator != 100 ||
 		p.InitialBaseFee.Uint64() != 30_000_000_000 || p.MinBaseFee.Uint64() != 30_000_000_000 {
 		t.Fatalf("unexpected BKC defaults: %+v", p)
 	}
@@ -60,6 +61,31 @@ func TestKIP1559Defaults(t *testing.T) {
 	}
 }
 
+// TestKIP1559GasTarget checks the per-mille gas target, including the
+// elasticities a header's vanity can carry that the contract would never allow.
+// Same cases as geth's TestGasTarget.
+func TestKIP1559GasTarget(t *testing.T) {
+	tests := []struct {
+		gasLimit, elasticity, want uint64
+	}{
+		{90_000_000, 1000, 90_000_000},         // 1: target = limit
+		{90_000_000, 1250, 72_000_000},         // 1.25: 80%
+		{90_000_000, 2000, 45_000_000},         // 2: half
+		{90_000_000, 3000, 30_000_000},         // 3: a third
+		{90_000_000, 0, 72_000_000},            // zero takes the default
+		{10, 3000, 3},                          // rounds down
+		{1, 1_000_000, 1},                      // never zero
+		{math.MaxUint64, 1000, math.MaxUint64}, // no overflow in the product
+		{math.MaxUint64, 1, math.MaxUint64},    // saturates
+		{math.MaxUint64 / 1000, 1, math.MaxUint64 / 1000 * 1000},
+	}
+	for i, tc := range tests {
+		if have := GasTarget(tc.gasLimit, tc.elasticity); have != tc.want {
+			t.Errorf("test %d: GasTarget(%d, %d) = %d, want %d", i, tc.gasLimit, tc.elasticity, have, tc.want)
+		}
+	}
+}
+
 func TestKIP1559BlockGasLimits(t *testing.T) {
 	initial := uint256.NewInt(params.InitialBaseFee)
 	for i, tc := range []struct {
@@ -68,7 +94,7 @@ func TestKIP1559BlockGasLimits(t *testing.T) {
 		gasLimit  uint64
 		ok        bool
 	}{
-		// Fork block: elasticity 1 leaves the limit where it was.
+		// Fork block: KIP-1559 does not rescale the limit by the elasticity.
 		{10000000, 4, 10000000, true},
 		{10000000, 4, 10009764, true},
 		{10000000, 4, 10009765, false},
@@ -115,11 +141,17 @@ func TestKIP1559CalcBaseFee(t *testing.T) {
 		parentGasUsed   uint64
 		expectedBaseFee uint64
 	}{
-		{1, params.InitialBaseFee, 20000000, 20000000, params.InitialBaseFee}, // usage == target
-		{1, params.InitialBaseFee, 20000000, 10000000, params.InitialBaseFee}, // below target, held at the floor
-		{2, params.InitialBaseFee, 20000000, 10000000, params.InitialBaseFee}, // usage == target
-		{2, params.InitialBaseFee, 20000000, 9000000, params.InitialBaseFee},  // below target, held at the floor
-		{2, params.InitialBaseFee, 20000000, 11000000, 30030000000},           // above target
+		// 1000 (1): target = limit, so the base fee never rises.
+		{1000, params.InitialBaseFee, 20000000, 20000000, params.InitialBaseFee}, // usage == target
+		{1000, params.InitialBaseFee, 20000000, 10000000, params.InitialBaseFee}, // below target, held at the floor
+		// 1250 (1.25): target = 80% of the limit, 16M; full block: 30 gwei * 4M/16M / 100.
+		{1250, params.InitialBaseFee, 20000000, 16000000, params.InitialBaseFee}, // usage == target
+		{1250, params.InitialBaseFee, 20000000, 10000000, params.InitialBaseFee}, // below target, held at the floor
+		{1250, params.InitialBaseFee, 20000000, 20000000, 30075000000},           // full block
+		// 2000 (2): target = half the limit.
+		{2000, params.InitialBaseFee, 20000000, 10000000, params.InitialBaseFee}, // usage == target
+		{2000, params.InitialBaseFee, 20000000, 9000000, params.InitialBaseFee},  // below target, held at the floor
+		{2000, params.InitialBaseFee, 20000000, 11000000, 30030000000},           // above target
 	} {
 		parent := &types.Header{
 			Number:   *common.Num32,
@@ -134,7 +166,9 @@ func TestKIP1559CalcBaseFee(t *testing.T) {
 }
 
 // TestKIP1559DevnetPair replays a real header pair from a geth devnet running an
-// on-chain elasticity of 4: the chain carried a base fee of 30,865,945,702.
+// on-chain elasticity of 4: the chain carried a base fee of 30,865,945,702. That
+// devnet predates the per-mille elasticity and stored a plain 4; the same
+// elasticity is 4000 today.
 func TestKIP1559DevnetPair(t *testing.T) {
 	const (
 		parentNumber   = 33580536
@@ -151,8 +185,8 @@ func TestKIP1559DevnetPair(t *testing.T) {
 		GasUsed:  parentGasUsed,
 		BaseFee:  uint256.NewInt(params.InitialBaseFee),
 	}
-	if got := CalcBaseFeeWithParams(cfg, parent, kipParams(4)); got.Uint64() != observedFee {
-		t.Fatalf("elasticity 4: got %d, chain carried %d", got, observedFee)
+	if got := CalcBaseFeeWithParams(cfg, parent, kipParams(4000)); got.Uint64() != observedFee {
+		t.Fatalf("elasticity 4000: got %d, chain carried %d", got, observedFee)
 	}
 	header := &types.Header{
 		Number:   *uint256.NewInt(parentNumber + 1),
@@ -160,12 +194,12 @@ func TestKIP1559DevnetPair(t *testing.T) {
 		GasUsed:  parentGasUsed,
 		BaseFee:  uint256.NewInt(observedFee),
 	}
-	if err := VerifyEip1559HeaderWithParams(cfg, parent, header, kipParams(4), false); err != nil {
+	if err := VerifyEip1559HeaderWithParams(cfg, parent, header, kipParams(4000), false); err != nil {
 		t.Fatalf("the chain's own header failed verification: %v", err)
 	}
 	// The default elasticity prices the same block differently: guessing splits the chain.
 	if err := VerifyEip1559Header(cfg, parent, header, false); err == nil {
-		t.Fatal("default parameters accepted a header priced with elasticity 4")
+		t.Fatal("default parameters accepted a header priced with elasticity 4000")
 	}
 }
 
@@ -180,7 +214,7 @@ func TestKIP1559ElasticityChangeKeepsGasLimit(t *testing.T) {
 		GasUsed:  30_000_000,
 		BaseFee:  uint256.NewInt(params.InitialBaseFee),
 	}
-	for _, elasticity := range []uint64{1, 2, 4} {
+	for _, elasticity := range []uint64{1000, 1250, 2000, 4000} {
 		p := kipParams(elasticity)
 		for _, tc := range []struct {
 			gasLimit uint64
@@ -232,7 +266,7 @@ func TestKIP1559FloorChangeTakesEffectAtOnce(t *testing.T) {
 	}
 	cfg := bkcConfig(5)
 	for i, tc := range tests {
-		p := kipParams(2)
+		p := kipParams(2000)
 		p.BaseFeeChangeDenominator = 100
 		p.MinBaseFee = tc.floor
 		parent := &types.Header{
@@ -247,7 +281,7 @@ func TestKIP1559FloorChangeTakesEffectAtOnce(t *testing.T) {
 		}
 	}
 	// A parent without the floor in its vanity (zero) takes the usual path.
-	p := kipParams(2)
+	p := kipParams(2000)
 	p.MinBaseFee = gwei(30)
 	parent := &types.Header{Number: *uint256.NewInt(32), GasLimit: 20_000_000, BaseFee: gwei(90), Extra: make([]byte, 32+65)}
 	if have, want := CalcBaseFeeWithParams(cfg, parent, p), uint256.NewInt(89_100_000_000); !have.Eq(want) {
