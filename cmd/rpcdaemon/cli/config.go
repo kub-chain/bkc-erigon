@@ -1088,6 +1088,19 @@ func (e *remoteRulesEngine) IsServiceTransaction(sender accounts.Address, syscal
 	return e.engine.IsServiceTransaction(sender, syscall)
 }
 
+// IsServiceTransactionInBlock implements rules.BlockServiceTxReader by deferring
+// to the wrapped engine; ok is false when that engine has no block-aware rule.
+func (e *remoteRulesEngine) IsServiceTransactionInBlock(sender, coinbase accounts.Address, blockNum uint64) (bool, bool) {
+	if err := e.validateEngineReady(); err != nil {
+		panic(err)
+	}
+
+	if br, ok := e.engine.(rules.BlockServiceTxReader); ok {
+		return br.IsServiceTransactionInBlock(sender, coinbase, blockNum)
+	}
+	return false, false
+}
+
 func (e *remoteRulesEngine) Type() chain.RulesName {
 	if err := e.validateEngineReady(); err != nil {
 		panic(err)

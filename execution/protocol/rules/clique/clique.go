@@ -240,15 +240,30 @@ func (c *Clique) TxDependencies(header *types.Header) [][]int {
 // classifies nothing before the fork, and treating a pre-fork zero-gas-price
 // coinbase transaction as free here would charge gas differently than geth and
 // diverge the receipt root.
+//
+// This variant reads the block from state set by Initialize, so it is only right
+// while that block is the one being executed. Callers that know the block should
+// use IsServiceTransactionInBlock instead.
 func (c *Clique) IsServiceTransaction(sender accounts.Address, syscall rules.SystemCall) bool {
 	c.lock.RLock()
 	coinbase := c.currentCoinbase
 	blockNum := c.currentBlockNum
 	c.lock.RUnlock()
+	isService, _ := c.IsServiceTransactionInBlock(sender, accounts.InternAddress(coinbase), blockNum)
+	return isService
+}
+
+// IsServiceTransactionInBlock implements rules.BlockServiceTxReader: the same rule
+// as IsServiceTransaction, evaluated for the given block. Receipt regeneration
+// re-executes historical blocks without calling Initialize; reading
+// currentCoinbase there compared the sender with the coinbase of whatever block
+// sync executed last, so a system txn (gas=MaxUint64/2) was not marked free and
+// failed the block gas pool with "gas limit reached".
+func (c *Clique) IsServiceTransactionInBlock(sender, coinbase accounts.Address, blockNum uint64) (bool, bool) {
 	if !c.ChainConfig.IsChaophraya(blockNum) {
-		return false
+		return false, true
 	}
-	return sender == accounts.InternAddress(coinbase)
+	return sender == coinbase, true
 }
 
 // CalculateRewards implements rules.EngineReader. Clique has no block rewards.

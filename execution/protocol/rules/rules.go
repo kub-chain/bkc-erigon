@@ -140,6 +140,17 @@ type EngineReader interface {
 	Close() error
 }
 
+// BlockServiceTxReader is implemented by engines whose service-transaction rule
+// depends on the block the transaction is in (BKC Clique: sender == block coinbase,
+// from Chaophraya onward). It takes the block from the caller instead of from
+// engine state set by Initialize, so it also holds when a historical block is
+// re-executed without Initialize (receipt regeneration, tracing) and when blocks
+// are executed concurrently. ok is false when the engine has no such rule; the
+// caller then falls back to IsServiceTransaction.
+type BlockServiceTxReader interface {
+	IsServiceTransactionInBlock(sender, coinbase accounts.Address, blockNum uint64) (isService bool, ok bool)
+}
+
 // EngineWriter are write methods of the rules engine
 type EngineWriter interface {
 	// VerifyHeader checks whether a header conforms to the consensus rules of a

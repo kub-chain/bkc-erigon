@@ -165,6 +165,8 @@ type BlockRetire struct {
 	heimdallStore         heimdall.Store
 	bridgeStore           bridge.Store
 	borDataNotReadyBefore time.Time
+	// accessed only from the single retire goroutine (guarded by `working`)
+	lastStatLog time.Time
 }
 
 func NewBlockRetire(
@@ -305,7 +307,12 @@ func (br *BlockRetire) retireBlocks(
 		if err := snapshots.OpenFolder(); err != nil {
 			return ok, fmt.Errorf("open: %w", err)
 		}
-		snapshots.LogStat("blocks:retire")
+		// when catching up on a large backlog this runs in a tight loop over small
+		// segments — throttle the Stat line to avoid flooding the log
+		if time.Since(br.lastStatLog) > 30*time.Second {
+			snapshots.LogStat("blocks:retire")
+			br.lastStatLog = time.Now()
+		}
 		if notifier != nil && !reflect.ValueOf(notifier).IsNil() { // notify about new snapshots of any size
 			notifier.OnNewSnapshot()
 		}
@@ -494,6 +501,7 @@ func (br *BlockRetire) RetireBlocks(
 	}
 
 	var err error
+	var retiredAny bool
 	for {
 		var ok, okBor bool
 		minBlockNum := max(br.blockReader.FrozenBlocks(), requestedMinBlockNum)
@@ -502,6 +510,7 @@ func (br *BlockRetire) RetireBlocks(
 		if err != nil {
 			return err
 		}
+		retiredAny = retiredAny || ok
 
 		if includeBor {
 			minBorBlockNum := max(br.blockReader.FrozenBorBlocks(true), requestedMinBlockNum)
@@ -519,6 +528,11 @@ func (br *BlockRetire) RetireBlocks(
 		if !(ok || okBor) {
 			break
 		}
+	}
+	// final Stat so the end state of a throttled catch-up run is always visible
+	if retiredAny {
+		br.snapshots().LogStat("blocks:retire")
+		br.lastStatLog = time.Now()
 	}
 	return nil
 }
