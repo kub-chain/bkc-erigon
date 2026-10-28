@@ -33,6 +33,24 @@ import (
 	"github.com/erigontech/erigon/node/gointerfaces/remoteproto"
 )
 
+// EffectiveGasPrice is the price per gas a transaction actually paid in a
+// post-London block: min(feeCap, baseFee + tipCap), as geth computes it.
+//
+// It must not be derived from GetEffectiveGasTip: that clamps the tip at zero
+// when feeCap < baseFee, which turns the price of a free transaction (a BKC
+// system transaction with gasPrice 0) into baseFee even though it paid nothing.
+// Regular transactions always have feeCap >= baseFee, so both agree for them.
+func EffectiveGasPrice(txn types.Transaction, baseFee *uint256.Int) *uint256.Int {
+	if baseFee == nil {
+		return txn.GetFeeCap().Clone()
+	}
+	feeCap := txn.GetFeeCap()
+	if feeCap.Lt(baseFee) {
+		return feeCap.Clone()
+	}
+	return new(uint256.Int).Add(baseFee, txn.GetEffectiveGasTip(baseFee))
+}
+
 func MarshalReceipt(
 	receipt *types.Receipt,
 	txn types.Transaction,
@@ -96,9 +114,7 @@ func MarshalReceipt(
 	if !chainConfig.IsLondon(header.Number.Uint64()) {
 		fields["effectiveGasPrice"] = (*hexutil.Big)(txn.GetTipCap().ToBig())
 	} else {
-		baseFee := header.BaseFee
-		gasPrice := new(uint256.Int).Add(baseFee, txn.GetEffectiveGasTip(baseFee))
-		fields["effectiveGasPrice"] = (*hexutil.Big)(gasPrice.ToBig())
+		fields["effectiveGasPrice"] = (*hexutil.Big)(EffectiveGasPrice(txn, header.BaseFee).ToBig())
 	}
 
 	// Assign status if postState is empty.
