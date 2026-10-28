@@ -362,9 +362,7 @@ func delegateBlockFees(ctx context.Context, tx kv.Tx, block *types.Block, sender
 		if !chainConfig.IsLondon(block.NumberU64()) {
 			effectiveGasPrice = txn.GetTipCap().Uint64()
 		} else {
-			baseFee := block.BaseFee()
-			gasPrice := new(uint256.Int).Add(baseFee, txn.GetEffectiveGasTip(baseFee))
-			effectiveGasPrice = gasPrice.Uint64()
+			effectiveGasPrice = ethutils.EffectiveGasPrice(txn, block.BaseFee()).Uint64()
 		}
 
 		fee.SetUint64(effectiveGasPrice)
