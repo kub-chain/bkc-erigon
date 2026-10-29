@@ -159,11 +159,13 @@ func (oracle *Oracle) SuggestTipCap(ctx context.Context) (*uint256.Int, error) {
 		if err := oracle.getBlockPrices(ctx, number, sampleNumber, oracle.ignorePrice, &txPrices); err != nil {
 			return latestPrice, err
 		}
-		// A block with nothing to sample (empty, or every tip under ignorePrice --
-		// on BKC after London most transactions pay just the base fee) counts as a
-		// tip of 0. Otherwise the walk would go on until it found tips, back past
-		// London where the whole gas price counts as tip.
-		if len(txPrices) == before {
+		// After London, a block with nothing to sample (empty, or every tip under
+		// ignorePrice -- on BKC most transactions pay just the base fee) counts as
+		// a tip of 0. Otherwise the walk would go on until it found tips, back past
+		// London where the whole gas price counts as tip. Before London there is
+		// no base fee and the gas price is the tip, so a 0 there would pull the
+		// suggestion below what the chain accepts; keep walking instead.
+		if len(txPrices) == before && head.BaseFee != nil {
 			txPrices = append(txPrices, new(uint256.Int))
 		}
 		number--
