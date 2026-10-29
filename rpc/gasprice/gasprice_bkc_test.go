@@ -127,7 +127,9 @@ func TestSuggestTipCapBKC(t *testing.T) {
 	}{
 		{"empty blocks after London", 1500, 1, nil, uint256.NewInt(0), uint256.NewInt(0)},
 		{"base-fee-only transactions after London", 1500, 1, bkcPrice, uint256.NewInt(0), uint256.NewInt(0)},
-		{"just after London", 1005, 1, bkcPrice, uint256.NewInt(0), uint256.NewInt(0)},
+		// As go-ethereum, the sample reaches back past London for a few blocks
+		// after the fork, where the whole gas price counts as tip.
+		{"just after London", 1005, 1, bkcPrice, uint256.NewInt(0), bkcPrice},
 		{"stale cached price", 1500, 1, nil, bkcPrice, uint256.NewInt(0)},
 		{"free transactions (gas price 0)", 1500, 1, uint256.NewInt(0), uint256.NewInt(0), uint256.NewInt(0)},
 		{"transactions paying a tip", 1500, 1, uint256.NewInt(32 * common.GWei), uint256.NewInt(0), uint256.NewInt(2 * common.GWei)},
