@@ -146,8 +146,21 @@ func (oracle *Oracle) SuggestTipCap(ctx context.Context) (*uint256.Int, error) {
 	number := head.Number.Uint64()
 	txPrices := make([]*uint256.Int, 0, sampleNumber*oracle.checkBlocks)
 	for len(txPrices) < sampleNumber*oracle.checkBlocks && number > 0 {
+		before := len(txPrices)
 		if err := oracle.getBlockPrices(ctx, number, sampleNumber, oracle.ignorePrice, &txPrices); err != nil {
 			return latestPrice, err
+		}
+		// After London, a block with nothing to sample (empty, or every tip under
+		// ignorePrice -- on BKC most transactions pay just the base fee) counts as
+		// a tip of 0, as go-ethereum's MinTip fallback with the sealers' minimum at
+		// or under the base fee floor. Otherwise the walk would go on until it
+		// found tips, back past London where the whole gas price counts as tip.
+		// Before London there is no base fee and the gas price is the tip, so a 0
+		// there would pull the suggestion below what the chain accepts; keep
+		// walking instead. As go-ethereum, the walk does not stop at London: for a
+		// few blocks after the fork, pre-London transactions are still sampled.
+		if len(txPrices) == before && head.BaseFee != nil {
+			txPrices = append(txPrices, new(uint256.Int))
 		}
 		number--
 	}
