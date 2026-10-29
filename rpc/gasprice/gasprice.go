@@ -146,8 +146,25 @@ func (oracle *Oracle) SuggestTipCap(ctx context.Context) (*uint256.Int, error) {
 	number := head.Number.Uint64()
 	txPrices := make([]*uint256.Int, 0, sampleNumber*oracle.checkBlocks)
 	for len(txPrices) < sampleNumber*oracle.checkBlocks && number > 0 {
+		if head.BaseFee != nil {
+			header, err := oracle.backend.HeaderByNumber(ctx, rpc.BlockNumber(number))
+			if err != nil {
+				return latestPrice, err
+			}
+			if header == nil || header.BaseFee == nil {
+				break // reached London: tips before it are not comparable
+			}
+		}
+		before := len(txPrices)
 		if err := oracle.getBlockPrices(ctx, number, sampleNumber, oracle.ignorePrice, &txPrices); err != nil {
 			return latestPrice, err
+		}
+		// A block with nothing to sample (empty, or every tip under ignorePrice --
+		// on BKC after London most transactions pay just the base fee) counts as a
+		// tip of 0. Otherwise the walk would go on until it found tips, back past
+		// London where the whole gas price counts as tip.
+		if len(txPrices) == before {
+			txPrices = append(txPrices, new(uint256.Int))
 		}
 		number--
 	}
