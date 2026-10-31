@@ -55,7 +55,18 @@ type MinimalVal struct {
 }
 
 const mimetypeClique = "application/x-clique-header"
-const wiggleTime = 500 * time.Millisecond
+const wiggleTime = 100 * time.Millisecond
+
+const (
+	// inturnLateMargin is the head start a late in-turn block needs over the
+	// backup's release to still reach the backup and make it stand down. From
+	// Zurich an in-turn block that would go out later than that is held back
+	// until the backup block shows up (see Seal).
+	inturnLateMargin = 300 * time.Millisecond
+	// inturnLatePoll is how often a held-back in-turn signer checks the chain
+	// for the backup block.
+	inturnLatePoll = 20 * time.Millisecond
+)
 
 // ABI method selectors used for system transaction calls.
 var (
@@ -576,4 +587,63 @@ func abiEncodeBytes(data []byte) []byte {
 	copy(result[64-len(lb):64], lb)
 	copy(result[64:], data)
 	return result
+}
+
+// penaltyAfterBackupBlock reports whether the block after parent carries the 2s
+// penalty from Zurich on: parent is an out-of-turn super-node block and its
+// in-turn signer had not been slashed earlier in the same span, so parent is
+// the block that carried the slash. The earlier slash is read from the headers
+// of the span rather than from the state: Prepare only has the state after the
+// parent, in which the mark set by the parent itself is already visible.
+// Unlike before Zurich the first block of a span is penalised too; the parent's
+// in-turn signer then comes from the snapshot before it, because the snapshot
+// at a span end already holds the next span's validator set.
+func (c *Clique) penaltyAfterBackupBlock(chain rules.ChainHeaderReader, snap *Snapshot, parent *types.Header) bool {
+	if parent.Coinbase != snap.SystemContracts.SuperNode || !isNoturnDifficulty(parent.Difficulty) {
+		return false
+	}
+	number := parent.Number.Uint64()
+	inturnSnap := snap
+	if isSpanFirstBlock(c.ChainConfig, number+1) {
+		s, err := c.Snapshot(chain, number-1, parent.ParentHash, nil)
+		if err != nil {
+			return false
+		}
+		inturnSnap = s
+	}
+	signer := inturnSnap.getInturnSigner(number)
+	spanStart := number - number%c.ChainConfig.Clique.Span
+	h := parent
+	for m := number; m > spanStart && m > 0; m-- {
+		h = chain.GetHeader(h.ParentHash, m-1)
+		if h == nil {
+			return false
+		}
+		if h.Coinbase == snap.SystemContracts.SuperNode && isNoturnDifficulty(h.Difficulty) && inturnSnap.getInturnSigner(m-1) == signer {
+			return false // slashed earlier in this span, parent carried no new slash
+		}
+	}
+	return true
+}
+
+// waitForCompetingBlock polls the canonical chain for a block at number until one
+// appears, until passes, or stop is closed. It reports whether a block was found
+// and whether the wait was cut short by stop.
+func waitForCompetingBlock(chain rules.ChainHeaderReader, number uint64, until time.Time, poll time.Duration, stop <-chan struct{}) (found bool, stopped bool) {
+	deadline := time.NewTimer(time.Until(until))
+	defer deadline.Stop()
+	ticker := time.NewTicker(poll)
+	defer ticker.Stop()
+	for {
+		if chain.GetHeaderByNumber(number) != nil {
+			return true, false
+		}
+		select {
+		case <-stop:
+			return false, true
+		case <-deadline.C:
+			return chain.GetHeaderByNumber(number) != nil, false
+		case <-ticker.C:
+		}
+	}
 }
