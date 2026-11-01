@@ -202,14 +202,26 @@ func (oracle *Oracle) processBlock(ctx context.Context, backend OracleBackend, b
 		return
 	}
 
-	sorter := make(sortGasAndReward, len(bf.block.Transactions()))
+	sorter := make(sortGasAndReward, 0, len(bf.block.Transactions()))
 	baseFee := uint256.NewInt(0)
 	if bf.block.BaseFee() != nil {
 		baseFee.Set(bf.block.BaseFee())
 	}
+	gasUsed := bf.block.GasUsed()
 	for i, txn := range bf.block.Transactions() {
+		if isSystemTx(chainconfig, bf.block, txn) {
+			gasUsed -= min(gasUsed, bf.receipts[i].GasUsed)
+			continue
+		}
 		reward := txn.GetEffectiveGasTip(baseFee)
-		sorter[i] = txGasAndReward{gasUsed: bf.receipts[i].GasUsed, reward: reward.ToBig()}
+		sorter = append(sorter, txGasAndReward{gasUsed: bf.receipts[i].GasUsed, reward: reward.ToBig()})
+	}
+	if len(sorter) == 0 {
+		// only system transactions: as for an empty block, there is no tip to report
+		for i := range bf.results.reward {
+			bf.results.reward[i] = new(big.Int)
+		}
+		return
 	}
 	sort.Sort(sorter)
 
@@ -217,13 +229,25 @@ func (oracle *Oracle) processBlock(ctx context.Context, backend OracleBackend, b
 	sumGasUsed := sorter[0].gasUsed
 
 	for i, p := range percentiles {
-		thresholdGasUsed := uint64(float64(bf.block.GasUsed()) * p / 100)
-		for sumGasUsed < thresholdGasUsed && txIndex < len(bf.block.Transactions())-1 {
+		thresholdGasUsed := uint64(float64(gasUsed) * p / 100)
+		for sumGasUsed < thresholdGasUsed && txIndex < len(sorter)-1 {
 			txIndex++
 			sumGasUsed += sorter[txIndex].gasUsed
 		}
 		bf.results.reward[i] = sorter[txIndex].reward
 	}
+}
+
+// isSystemTx reports whether txn is a BKC system transaction (commitSpan,
+// distributeIncoming, ...). From Chaophraya the block's coinbase sends them for
+// free (see Clique.IsServiceTransactionInBlock), so their tip of 0 says nothing
+// about what users pay and would pull the reward percentiles down to 0.
+func isSystemTx(config *chain.Config, block *types.Block, txn types.Transaction) bool {
+	if config.Clique == nil || !config.IsChaophraya(block.NumberU64()) {
+		return false
+	}
+	sender, ok := txn.GetSender()
+	return ok && sender.Value() == block.Coinbase()
 }
 
 // resolveBlockRange resolves the specified block range to absolute block numbers while also
