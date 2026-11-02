@@ -32,6 +32,7 @@ import (
 	"github.com/erigontech/erigon/common/log/v3"
 	"github.com/erigontech/erigon/common/u256"
 	"github.com/erigontech/erigon/execution/protocol/fixedgas"
+	"github.com/erigontech/erigon/execution/protocol/misc"
 	"github.com/erigontech/erigon/execution/protocol/params"
 	"github.com/erigontech/erigon/execution/protocol/rules"
 	"github.com/erigontech/erigon/execution/state"
@@ -176,6 +177,13 @@ func applyMessage(evm *vm.EVM, msg Message, gp *GasPool, refunds bool, gasBailou
 			isService = engine.IsServiceTransaction(msg.From(), syscall)
 		}
 		msg.SetIsFree(isService)
+		// Of the BKC system txns only distributeReward carries value: the fees it
+		// pays out of the coinbase, which collected in the fee pot.
+		if isService && !msg.Value().IsZero() {
+			if err := misc.DrainFeePot(evm.IntraBlockState(), evm.Context.Coinbase); err != nil {
+				return nil, err
+			}
+		}
 	}
 	st := NewStateTransition(evm, msg, gp)
 	st.noFeeBurnAndTip = noFeeBurnAndTip
@@ -629,7 +637,8 @@ func (st *StateTransition) TransitionDb(refunds bool, gasBailout bool) (result *
 	}
 
 	if !st.noFeeBurnAndTip {
-		if err := st.state.AddBalance(coinbase, tipAmount, tracing.BalanceIncreaseRewardTransactionFee); err != nil {
+		feeRecipient := misc.FeeRecipient(st.evm.ChainConfig(), st.evm.Context.BlockNumber, coinbase)
+		if err := st.state.AddBalance(feeRecipient, tipAmount, tracing.BalanceIncreaseRewardTransactionFee); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrStateTransitionFailed, err)
 		}
 	}
