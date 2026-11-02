@@ -410,7 +410,11 @@ func (c *Clique) Prepare(chain rules.ChainHeaderReader, header *types.Header, ib
 
 	// Add a 2s delay if the previous block was a not-in-turn supernode block that wasn't
 	// slashed yet, at every block period.
-	if c.ChainConfig.IsBasel(number) && !isSpanFirstBlock(c.ChainConfig, number) &&
+	if c.ChainConfig.IsZurich(number) {
+		if c.penaltyAfterBackupBlock(chain, snap, parent) {
+			header.Time += 2
+		}
+	} else if c.ChainConfig.IsBasel(number) && !isSpanFirstBlock(c.ChainConfig, number) &&
 		parent.Coinbase == snap.SystemContracts.SuperNode && isNoturnDifficulty(parent.Difficulty) {
 		syscall := makeSyscall()
 		prevInturnSigner := snap.getInturnSigner(number - 1)
@@ -607,6 +611,7 @@ func (c *Clique) Seal(chain rules.ChainHeaderReader, bwr *types.BlockWithReceipt
 
 	delay := time.Until(time.Unix(int64(header.Time), 0))
 	slashed := false
+	var backupRelease time.Time // zero unless the late in-turn rule applies
 
 	if c.ChainConfig.IsChaophraya(number) {
 		if isNoturnDifficulty(header.Difficulty) {
@@ -614,6 +619,21 @@ func (c *Clique) Seal(chain rules.ChainHeaderReader, bwr *types.BlockWithReceipt
 		}
 
 		_ = snap.getInturnSigner(number)
+		// From Zurich the backup releases its block one period after the slot;
+		// the slot is derived from the parent rather than header.Time because
+		// Prepare floors header.Time to the wall clock once the node is behind.
+		if c.ChainConfig.IsZurich(number) && isInturnDifficulty(header.Difficulty) {
+			parent := chain.GetHeader(header.ParentHash, number-1)
+			if parent == nil {
+				return errors.New("seal: unknown parent")
+			}
+			period := c.ChainConfig.CliqueBlockPeriod(number)
+			slot := parent.Time + period
+			if c.penaltyAfterBackupBlock(chain, snap, parent) {
+				slot += 2
+			}
+			backupRelease = time.Unix(int64(slot+period), 0)
+		}
 	} else {
 		if isNoturnDifficulty(header.Difficulty) {
 			wiggle := time.Duration(len(snap.Signers)/2+1) * wiggleTime
@@ -632,6 +652,30 @@ func (c *Clique) Seal(chain rules.ChainHeaderReader, bwr *types.BlockWithReceipt
 		case <-stop:
 			return
 		case <-time.After(delay):
+		}
+		// From Zurich a late in-turn signer does not publish over the backup block:
+		// an in-turn block that goes out later than the backup's release less
+		// inturnLateMargin cannot stop the backup, and once both exist the in-turn
+		// block wins the fork choice on difficulty and reorgs every node. Wait for
+		// the backup block instead and drop this one when it lands; if nothing
+		// arrives within a period the backup is down and the block goes out anyway.
+		if !backupRelease.IsZero() && !time.Now().Before(backupRelease.Add(-inturnLateMargin)) {
+			until := backupRelease
+			if now := time.Now(); now.After(until) {
+				until = now
+			}
+			until = until.Add(time.Duration(c.ChainConfig.CliqueBlockPeriod(number)) * time.Second)
+			c.logger.Warn("In-turn block is late, waiting for the backup block before publishing", "number", number,
+				"late", time.Since(backupRelease), "until", time.Until(until))
+			found, stopped := waitForCompetingBlock(chain, number, until, inturnLatePoll, stop)
+			if stopped {
+				return
+			}
+			if found {
+				c.logger.Warn("Backup block already at this height, dropping the late in-turn block", "number", number)
+				return
+			}
+			c.logger.Warn("No backup block arrived, publishing the late in-turn block", "number", number)
 		}
 		if c.ChainConfig.IsChaophraya(number) && (!isInturnDifficulty(header.Difficulty) || slashed) {
 			waitTime := 2 * time.Second
