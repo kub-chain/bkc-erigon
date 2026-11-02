@@ -32,6 +32,7 @@ import (
 	"github.com/erigontech/erigon/common/crypto"
 	"github.com/erigontech/erigon/common/empty"
 	"github.com/erigontech/erigon/common/hexutil"
+	"github.com/erigontech/erigon/execution/protocol/params"
 	"github.com/erigontech/erigon/execution/tracing"
 	"github.com/erigontech/erigon/execution/tracing/tracers"
 	"github.com/erigontech/erigon/execution/types"
@@ -233,6 +234,11 @@ func (t *prestateTracer) OnTxStart(env *tracing.VMContext, tx types.Transaction,
 	t.lookupAccount(from)
 	t.lookupAccount(t.to)
 	t.lookupAccount(env.Coinbase)
+	// On BKC from Chaophraya the fees go to the fee pot rather than the coinbase
+	// (see StateTransition), and distributeReward drains it.
+	if env.ChainConfig.IsChaophraya(env.BlockNumber) {
+		t.lookupAccount(params.SystemAddress)
+	}
 
 	// Add accounts with authorizations to the prestate before they get applied.
 	var b [32]byte
