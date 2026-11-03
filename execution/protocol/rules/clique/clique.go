@@ -108,6 +108,10 @@ var (
 	ErrUnauthorizedSigner           = errors.New("unauthorized signer")
 	ErrRecentlySigned               = errors.New("recently signed")
 	errGetSnapshotFailed            = errors.New("fail to get the snapshot")
+
+	// errCoinbaseNotSigner is returned if a Zurich PoSA header names an account
+	// other than its signer as the coinbase.
+	errCoinbaseNotSigner = errors.New("coinbase is not the signer")
 )
 
 // ecrecover extracts the Ethereum account address from a signed header.

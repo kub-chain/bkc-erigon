@@ -316,6 +316,13 @@ func (c *Clique) verifySealPoS(snap *Snapshot, header *types.Header) error {
 		return errInvalidDifficulty
 	}
 
+	// From Zurich the coinbase is the signer. The block's fees are paid out from
+	// the coinbase by the distributeReward system transaction, so the sealer must
+	// not be able to name another account there.
+	if c.ChainConfig.IsZurich(number) && header.Coinbase != signer {
+		return errCoinbaseNotSigner
+	}
+
 	if !c.FakeDiff {
 		inturn := snap.inturn(number, signer)
 		if inturn && !isInturnDifficulty(header.Difficulty) {
