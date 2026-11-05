@@ -89,16 +89,23 @@ func (c *Clique) verifyHeader(chain rules.ChainHeaderReader, header *types.Heade
 		}
 	}
 
-	// Basel transition block (+1): treat as checkpoint
+	// Basel transition block (+1): treat as checkpoint. It carries exactly the
+	// contract addresses, unless it is also a span boundary.
 	if c.ChainConfig.BaselBlock != nil && c.ChainConfig.BaselBlock.Block != nil &&
 		number == *c.ChainConfig.BaselBlock.Block+1 {
+		if !checkpoint && signersBytes != contractBytesLength {
+			return errInvalidCheckpointSigners
+		}
 		checkpoint = true
 	}
 
 	if !checkpoint && signersBytes != 0 {
 		return errExtraSigners
 	}
-	if checkpoint && signersBytes%signerBytesLength != 0 {
+	// A span boundary must carry at least the contract addresses. Without this
+	// check a short body leaves signersBytes negative, and Go's -40%40 == 0
+	// would let it pass the modulo check.
+	if checkpoint && (signersBytes < 0 || signersBytes%signerBytesLength != 0) {
 		return errInvalidCheckpointSigners
 	}
 
@@ -222,6 +229,16 @@ func (c *Clique) verifyCascadingFields(chain rules.ChainHeaderReader, header *ty
 		return err
 	}
 
+	// The block after Basel names the super node the snapshot adopts: it has to
+	// be the one Basel registered, next to the parent's contract addresses.
+	if c.ChainConfig.BaselBlock != nil && c.ChainConfig.BaselBlock.Block != nil && c.ChainConfig.IsBasel(number) &&
+		number == *c.ChainConfig.BaselBlock.Block+1 && !(isNextBlockPoS(c.ChainConfig, number) && needToUpdateValidatorList(c.ChainConfig, number)) {
+		want := append(append(snap.SystemContracts.StakeManager.Bytes(), snap.SystemContracts.SlashManager.Bytes()...), c.ChainConfig.BaselBlock.SuperNode.Bytes()...)
+		if !bytes.Equal(header.Extra[ExtraVanity:len(header.Extra)-ExtraSeal], want) {
+			return errInvalidCheckpointSigners
+		}
+	}
+
 	// If the block is a checkpoint block, verify the signer list
 	if isOnEpochStart(chain.Config(), number) {
 		signers := make([]byte, len(snap.Signers)*length.Addr)
@@ -294,19 +311,9 @@ func (c *Clique) verifySealPoS(snap *Snapshot, header *types.Header) error {
 		return err
 	}
 
-	// Basel transition block (+1): read super node from header extra
-	if c.ChainConfig.IsBasel(number) && c.ChainConfig.BaselBlock != nil && c.ChainConfig.BaselBlock.Block != nil &&
-		number == *c.ChainConfig.BaselBlock.Block+1 {
-		posBytes := header.Extra[ExtraVanity : len(header.Extra)-ExtraSeal]
-		if len(posBytes) >= contractBytesLength {
-			addressBytes := posBytes[len(posBytes)-contractBytesLength:]
-			contracts, err := ParseAddressBytes(addressBytes)
-			if err == nil && len(contracts) >= 3 {
-				snap.SystemContracts.OfficialNode = common.Address{}
-				snap.SystemContracts.SuperNode = *contracts[2]
-			}
-		}
-	}
+	// Block after Basel: the super node from the chain config, on a copy, as snap
+	// is the parent's cached snapshot.
+	snap = c.snapshotAfterBasel(snap, number)
 
 	if _, ok := snap.Signers[signer]; !ok && signer != snap.SystemContracts.OfficialNode && signer != snap.SystemContracts.SuperNode {
 		return ErrUnauthorizedSigner

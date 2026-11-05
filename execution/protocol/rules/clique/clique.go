@@ -361,23 +361,15 @@ func (c *Clique) Prepare(chain rules.ChainHeaderReader, header *types.Header, ib
 
 	// Embed validator list at span boundaries.
 	if isNextBlockPoS(c.ChainConfig, number) && needToUpdateValidatorList(c.ChainConfig, number) {
-		syscall := makeSyscall()
-		validators, sc, err := c.getValidatorsAndContractsView(syscall, accounts.InternAddress(c.ChainConfig.Clique.ValidatorContract), number+1)
+		parent := chain.GetHeader(header.ParentHash, number-1)
+		if parent == nil {
+			return errors.New("prepare: unknown parent")
+		}
+		spanBytes, err := c.spanExtraBytes(c.spanReadCall(ibs, parent), number)
 		if err != nil {
 			return fmt.Errorf("Prepare: getValidators: %w", err)
 		}
-		for _, v := range validators {
-			header.Extra = append(header.Extra, v.HeaderBytes()...)
-		}
-		if c.ChainConfig.IsBasel(number) {
-			header.Extra = append(header.Extra, sc.StakeManager.Bytes()...)
-			header.Extra = append(header.Extra, sc.SlashManager.Bytes()...)
-			header.Extra = append(header.Extra, sc.SuperNode.Bytes()...)
-		} else {
-			header.Extra = append(header.Extra, sc.StakeManager.Bytes()...)
-			header.Extra = append(header.Extra, sc.SlashManager.Bytes()...)
-			header.Extra = append(header.Extra, sc.OfficialNode.Bytes()...)
-		}
+		header.Extra = append(header.Extra, spanBytes...)
 	} else if isOnEpochStart(c.ChainConfig, number) && !c.ChainConfig.IsChaophraya(number) {
 		// Pre-Chaophraya epoch boundary: embed sorted signer list.
 		signerList := make([]common.Address, 0, len(snap.Signers))
@@ -457,6 +449,26 @@ func (c *Clique) Initialize(config *chain.Config, chain rules.ChainHeaderReader,
 
 	number := header.Number.Uint64()
 
+	// Header fields taken from state can only be checked here, against the
+	// parent's post-state, which st is before any transaction of this block ran
+	// and before the hard-fork storage rewrites below: the validator set of a
+	// span-boundary header and the KIP-1559 parameters in a London vanity. Header
+	// verification could not check them (see verify_state.go).
+	// A node executing a block holds its headers; only block generation in tests
+	// runs with a reader that does not, and it builds the header it verifies.
+	if number > 0 && chain != nil {
+		if parent := chain.GetHeader(header.ParentHash, number-1); parent != nil {
+			if err := c.verifyKIP1559Vanity(chain, header, parent, st, syscall); err != nil {
+				return err
+			}
+			if err := c.verifySpanExtra(header, c.spanReadCall(st, parent)); err != nil {
+				return err
+			}
+		} else {
+			logger.Debug("[Clique] parent header not found, skipping state checks of the header", "number", number)
+		}
+	}
+
 	// Lausanne hardfork: storage rewrite at exactly the fork block
 	if config.LausanneBlock != nil && config.IsLausanne(number) && number == *config.LausanneBlock {
 		if err := c.applyLausanneHardfork(chain, header, st, syscall); err != nil {
@@ -511,9 +523,45 @@ func (c *Clique) Finalize(config *chain.Config, header *types.Header, st *state.
 	// Every transaction of the block, system transactions included, has run: st is
 	// the post-state geth's eth_call sees when it verifies the next block.
 	if chain != nil {
+		if err := c.verifyBlockSystemTxs(chain, header, receipts); err != nil {
+			return nil, err
+		}
 		c.recordKIP1559ParamsAtEnd(chain, header, st)
 	}
 	return nil, nil
+}
+
+// verifyBlockSystemTxs runs verifySystemTxs on the body of header, with the
+// parent's snapshot as FinalizeAndAssemble sees it (super node from the chain
+// config on the block after Basel).
+func (c *Clique) verifyBlockSystemTxs(chain rules.ChainReader, header *types.Header, receipts types.Receipts) error {
+	number := header.Number.Uint64()
+	if !c.ChainConfig.IsChaophraya(number) {
+		return nil
+	}
+	block := chain.GetBlock(header.Hash(), number)
+	if block == nil {
+		return fmt.Errorf("finalize: body of block %d %x not found", number, header.Hash())
+	}
+	snap, err := c.Snapshot(chain, number-1, header.ParentHash, nil)
+	if err != nil {
+		return fmt.Errorf("finalize: snapshot: %w", err)
+	}
+	snap = c.snapshotAfterBasel(snap, number)
+	return c.verifySystemTxs(header, block.Transactions(), receipts, snap)
+}
+
+// snapshotAfterBasel returns snap as the block after Basel sees it: the official
+// node replaced by the super node Basel registered, which the chain config
+// names. snap is the parent's cached snapshot and is not changed.
+func (c *Clique) snapshotAfterBasel(snap *Snapshot, number uint64) *Snapshot {
+	if c.ChainConfig.BaselBlock == nil || c.ChainConfig.BaselBlock.Block == nil || !c.ChainConfig.IsBasel(number) || number != *c.ChainConfig.BaselBlock.Block+1 {
+		return snap
+	}
+	cpy := *snap
+	cpy.SystemContracts.OfficialNode = common.Address{}
+	cpy.SystemContracts.SuperNode = c.ChainConfig.BaselBlock.SuperNode
+	return &cpy
 }
 
 // FinalizeAndAssemble implements rules.EngineWriter. Injects system transactions when mining.

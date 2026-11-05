@@ -233,19 +233,10 @@ func (s *Snapshot) apply(sigcache *lru.ARCCache[common.Hash, common.Address], lo
 		// Basel transition block: read super node from header extra
 		if s.config.IsBasel(number) && s.config.BaselBlock != nil && s.config.BaselBlock.Block != nil &&
 			number == *s.config.BaselBlock.Block+1 {
-			posBytes := header.Extra[ExtraVanity : len(header.Extra)-ExtraSeal]
-			if len(posBytes) >= contractBytesLength {
-				addressBytes := posBytes[len(posBytes)-contractBytesLength:]
-				contracts, err := ParseAddressBytes(addressBytes)
-				if err == nil && len(contracts) >= 3 {
-					snap.SystemContracts.OfficialNode = common.Address{}
-					snap.SystemContracts.SuperNode = *contracts[2]
-				} else {
-					log.Error("posBytes error in apply()", "posBytes", posBytes, "addressBytes", addressBytes)
-				}
-			} else {
-				log.Error("posBytes error in apply(): too short", "bytes", posBytes)
-			}
+			// The super node Basel registered; verifyCascadingFields checked the
+			// header names it.
+			snap.SystemContracts.OfficialNode = common.Address{}
+			snap.SystemContracts.SuperNode = s.config.BaselBlock.SuperNode
 		}
 
 		// Chaophraya transition: check authorization against official node
@@ -268,17 +259,18 @@ func (s *Snapshot) apply(sigcache *lru.ARCCache[common.Hash, common.Address], lo
 		if isNextBlockPoS(s.config, number) {
 			if number > 0 && needToUpdateValidatorList(s.config, number) {
 				posBytes := header.Extra[ExtraVanity : len(header.Extra)-ExtraSeal]
+				// Keeping the old set on a parse failure would freeze validator rotation.
 				if len(posBytes) < contractBytesLength {
-					log.Error("posBytes error in apply()", "bytes", posBytes)
+					return nil, fmt.Errorf("span block %d: extra-data shorter than the contract addresses", number)
 				} else {
 					validatorBytes := posBytes[:len(posBytes)-contractBytesLength]
 					addressBytes := posBytes[len(posBytes)-contractBytesLength:]
 					contracts, err := ParseAddressBytes(addressBytes)
 					if err != nil {
-						log.Error("posBytes error", "posBytes", posBytes, "validatorBytes", validatorBytes, "addressBytes", addressBytes)
+						return nil, fmt.Errorf("span block %d: contract addresses: %w", number, err)
 					} else {
 						if len(contracts) < totalPosContracts {
-							log.Error("some PoS contracts are missing", "require", totalPosContracts, "have", len(contracts))
+							return nil, fmt.Errorf("span block %d: %d PoS contracts, want %d", number, len(contracts), totalPosContracts)
 						}
 						newValArr, err := ParseValidatorsAndPower(validatorBytes)
 						if err != nil {

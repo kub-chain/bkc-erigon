@@ -245,13 +245,32 @@ func SysCallContract(contract accounts.Address, data []byte, chainConfig *chain.
 	return SysCallContractWithBlockContext(contract, data, chainConfig, ibs, blockContext, constCall, vmCfg)
 }
 
+// SysCallContractWithGas is SysCallContract with a gas budget other than
+// SysCallGasLimit, for reads that geth makes through eth_call with its cap
+// (such as the validator-set contract's getValidators, which does not fit 30M).
+func SysCallContractWithGas(contract accounts.Address, data []byte, chainConfig *chain.Config, ibs *state.IntraBlockState, header *types.Header, engine rules.EngineReader, constCall bool, vmCfg vm.Config, gas uint64) (result []byte, err error) {
+	isBor := chainConfig.Bor != nil
+	var author accounts.Address
+	if isBor {
+		author = accounts.InternAddress(header.Coinbase)
+	} else {
+		author = params.SystemAddress
+	}
+	blockContext := NewEVMBlockContext(header, GetHashFn(header, nil), engine, author, chainConfig)
+	return sysCallContractWithBlockContext(contract, data, chainConfig, ibs, blockContext, constCall, vmCfg, gas)
+}
+
 func SysCallContractWithBlockContext(contract accounts.Address, data []byte, chainConfig *chain.Config, ibs *state.IntraBlockState, blockContext evmtypes.BlockContext, constCall bool, vmCfg vm.Config) (result []byte, err error) {
+	return sysCallContractWithBlockContext(contract, data, chainConfig, ibs, blockContext, constCall, vmCfg, SysCallGasLimit)
+}
+
+func sysCallContractWithBlockContext(contract accounts.Address, data []byte, chainConfig *chain.Config, ibs *state.IntraBlockState, blockContext evmtypes.BlockContext, constCall bool, vmCfg vm.Config, gas uint64) (result []byte, err error) {
 	isBor := chainConfig.Bor != nil
 	msg := types.NewMessage(
 		params.SystemAddress,
 		contract,
 		0, &u256.Num0,
-		SysCallGasLimit,
+		gas,
 		&u256.Num0,
 		nil, nil,
 		data, nil,
