@@ -473,15 +473,16 @@ func (c *Clique) Initialize(config *chain.Config, chain rules.ChainHeaderReader,
 		c.lock.Unlock()
 	}
 
-	// London (KIP-1559) hardfork: StakeManagerV4 + StakeManagerStorageV4 at exactly
+	// Zurich (KIP-1559) hardfork: StakeManagerV4 + StakeManagerStorageV4 at exactly
 	// the fork block. geth installs them in Finalize, after the user transactions and
 	// before the system transactions; installing at block begin, as Lausanne and
 	// Basel do here, only differs if a user transaction in the fork block itself
 	// calls either contract. The initKIP1559 system transaction that seeds the
 	// parameters is part of the block body and needs no engine support on import.
-	if config.LondonBlock != nil && number == config.LondonBlock.Uint64() && config.IsChaophraya(number) {
-		if err := c.applyLondonHardfork(chain, header, st, syscall); err != nil {
-			return fmt.Errorf("London hardfork: %w", err)
+	if config.ZurichBlock != nil && config.ZurichBlock.Block != nil &&
+		config.IsChaophraya(number) && number == *config.ZurichBlock.Block {
+		if err := c.applyZurichHardfork(chain, header, st, syscall); err != nil {
+			return fmt.Errorf("Zurich hardfork: %w", err)
 		}
 	}
 
@@ -1040,20 +1041,20 @@ func (c *Clique) applyPrague(config *chain.Config, chain rules.ChainHeaderReader
 	return misc.StoreBlockHashesEip2935(header, st)
 }
 
-// applyLondonHardfork installs the KIP-1559 contracts: StakeManagerV4 and
+// applyZurichHardfork installs the KIP-1559 contracts: StakeManagerV4 and
 // StakeManagerStorageV4, both upgraded in place at their current addresses.
 //
 // The two are one unit -- StakeManagerStorageV4 appends the KIP-1559 slots and
 // only StakeManagerV4 can write them -- so a missing address is an error rather
-// than a skipped install, matching geth's londonUpgradeContext. Unlike the older
-// forks, London writes the nonce: a contract this fork creates gets the genesis
+// than a skipped install, matching geth's zurichUpgradeContext. Unlike the older
+// forks, Zurich writes the nonce: a contract this fork creates gets the genesis
 // nonce of 1, one that already exists keeps the nonce it has reached.
-func (c *Clique) applyLondonHardfork(chain rules.ChainHeaderReader, header *types.Header, st *state.IntraBlockState, syscall rules.SysCallCustom) error {
+func (c *Clique) applyZurichHardfork(chain rules.ChainHeaderReader, header *types.Header, st *state.IntraBlockState, syscall rules.SysCallCustom) error {
 	number := header.Number.Uint64()
 
 	snap, err := c.Snapshot(chain, number-1, header.ParentHash, nil)
 	if err != nil {
-		return fmt.Errorf("London: get parent snapshot: %w", err)
+		return fmt.Errorf("Zurich: get parent snapshot: %w", err)
 	}
 	stakeManager := snap.SystemContracts.StakeManager
 	// Same ChaophrayaBangkok V1/V2 selection as Lausanne and Basel.
@@ -1064,17 +1065,17 @@ func (c *Clique) applyLondonHardfork(chain rules.ChainHeaderReader, header *type
 	selStakeManagerStorage := crypto.Keccak256([]byte("stakeManagerStorage()"))[:4]
 	stakeManagerStorage, err := cliqueReadAddr(syscall, validatorContract, selStakeManagerStorage, st, header)
 	if err != nil {
-		return fmt.Errorf("London: stakeManagerStorage: %w", err)
+		return fmt.Errorf("Zurich: stakeManagerStorage: %w", err)
 	}
 	if stakeManager == (common.Address{}) {
-		return fmt.Errorf("London: StakeManager address is zero at block %d", number)
+		return fmt.Errorf("Zurich: StakeManager address is zero at block %d", number)
 	}
 	if stakeManagerStorage == (common.Address{}) {
-		return fmt.Errorf("London: StakeManagerStorage address is zero at block %d", number)
+		return fmt.Errorf("Zurich: StakeManagerStorage address is zero at block %d", number)
 	}
 
 	instr := hardfork.HardForkInstruction{
-		Name:    "London",
+		Name:    "Zurich",
 		Storage: map[common.Address]map[common.Hash]common.Hash{},
 		Code: map[common.Address][]byte{
 			stakeManager:        london.StakeManagerV4ByteCode,
@@ -1082,21 +1083,21 @@ func (c *Clique) applyLondonHardfork(chain rules.ChainHeaderReader, header *type
 		},
 	}
 	if err := hardfork.ApplyHardfork(st, instr); err != nil {
-		return fmt.Errorf("London: apply: %w", err)
+		return fmt.Errorf("Zurich: apply: %w", err)
 	}
 	for _, addr := range []common.Address{stakeManager, stakeManagerStorage} {
 		a := accounts.InternAddress(addr)
 		nonce, err := st.GetNonce(a)
 		if err != nil {
-			return fmt.Errorf("London: nonce of %s: %w", addr, err)
+			return fmt.Errorf("Zurich: nonce of %s: %w", addr, err)
 		}
 		if nonce == 0 {
 			if err := st.SetNonce(a, 1); err != nil {
-				return fmt.Errorf("London: set nonce of %s: %w", addr, err)
+				return fmt.Errorf("Zurich: set nonce of %s: %w", addr, err)
 			}
 		}
 	}
-	c.logger.Info("[Clique] London hardfork applied", "block", number,
+	c.logger.Info("[Clique] Zurich hardfork applied", "block", number,
 		"stakeManager", stakeManager, "stakeManagerStorage", stakeManagerStorage)
 	return nil
 }
