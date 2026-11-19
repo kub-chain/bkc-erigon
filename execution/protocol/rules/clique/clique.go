@@ -797,7 +797,12 @@ func (c *Clique) Snapshot(chain rules.ChainHeaderReader, number uint64, hash com
 				break
 			}
 		}
-		if number == 0 || (isOnEpochStart(c.ChainConfig, number) && (len(headers) > config3.FullImmutabilityThreshold || chain.GetHeaderByNumber(number-1) == nil)) {
+		// The epoch-header checkpoint bootstrap is only sound pre-Chaophraya: after the
+		// fork, epoch headers no longer embed the signer list in Extra (see Prepare), so
+		// building a snapshot from them yields a bogus signer set and every subsequent
+		// header fails with "unauthorized signer". Post-Chaophraya the walk must continue
+		// until it reaches a stored snapshot (or a pre-fork epoch checkpoint).
+		if number == 0 || (isOnEpochStart(c.ChainConfig, number) && !c.ChainConfig.IsChaophraya(number) && (len(headers) > config3.FullImmutabilityThreshold || chain.GetHeaderByNumber(number-1) == nil)) {
 			checkpoint := chain.GetHeaderByNumber(number)
 			if checkpoint != nil {
 				hash := checkpoint.Hash()

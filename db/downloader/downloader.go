@@ -323,7 +323,34 @@ func New(ctx context.Context, cfg *downloadercfg.Cfg, logger log.Logger) (*Downl
 
 	d.ctx, d.stop = context.WithCancel(context.Background())
 
+	if len(cfg.StaticPeers) > 0 {
+		d.spawn(d.staticPeersLoop)
+	}
+
 	return d, nil
+}
+
+// How often the static peers are offered again to the torrents that are not complete.
+const staticPeersInterval = 15 * time.Second
+
+// The torrent client forgets a peer once its connection fails or closes, and static peers come
+// from no tracker that would hand them out again. Keep offering them until the data is complete.
+func (d *Downloader) staticPeersLoop() {
+	ticker := time.NewTicker(staticPeersInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-d.ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		for _, t := range d.torrentClient.Torrents() {
+			if t.Info() != nil && t.Complete().Bool() {
+				continue
+			}
+			d.addStaticPeers(t)
+		}
+	}
 }
 
 // Add completed torrents from disk. It's assumed that torrents should be completed, and if they're
@@ -1003,7 +1030,10 @@ func (d *Downloader) addedFirstDownloader(
 	infoHash metainfo.Hash,
 ) (afterAdd func()) {
 	// Try again, we would have invalidated data for changed infohashes now.
-	if !miOpt.Ok {
+	// If the torrent already has its info (e.g. loaded from a .torrent file on disk by
+	// AddTorrentsFromDisk), there is nothing to fetch — avoids a warn per torrent on
+	// every restart when no webseeds are configured.
+	if !miOpt.Ok && t.Info() == nil {
 		// Yes I mean for this error to be scoped here.
 		err := d.fetchMetainfoFromWebseeds(ctx, name, infoHash)
 		if err == nil {
@@ -1017,7 +1047,13 @@ func (d *Downloader) addedFirstDownloader(
 				d.log(log.LvlError, "error loading metainfo from disk", "err", err, "name", name)
 			}
 		} else {
-			d.log(log.LvlWarn, "error fetching metainfo from webseeds", "err", err, "name", name, "infohash", infoHash)
+			// With no webseeds configured at all this is expected for every torrent
+			// (metainfo will come from peers instead) — not worth a warn per file.
+			lvl := log.LvlWarn
+			if len(d.cfg.WebSeedUrls) == 0 {
+				lvl = log.LvlDebug
+			}
+			d.log(lvl, "error fetching metainfo from webseeds", "err", err, "name", name, "infohash", infoHash)
 		}
 	}
 
@@ -1664,7 +1700,25 @@ func (d *Downloader) delayedGotInfoHandler(t *torrent.Torrent) {
 func (d *Downloader) afterAdd(t *torrent.Torrent) {
 	// Should be disabled by no download rate or the disable trackers flag.
 	t.AddTrackers(Trackers)
+	d.addStaticPeers(t)
 	t.AllowDataUpload()
+}
+
+// Adds the configured static peers to the torrent, so it can be transferred without trackers
+// or webseeds.
+func (d *Downloader) addStaticPeers(t *torrent.Torrent) {
+	if len(d.cfg.StaticPeers) == 0 {
+		return
+	}
+	peers := make([]torrent.PeerInfo, 0, len(d.cfg.StaticPeers))
+	for _, addr := range d.cfg.StaticPeers {
+		peers = append(peers, torrent.PeerInfo{
+			Addr:    addr,
+			Source:  torrent.PeerSourceDirect,
+			Trusted: true,
+		})
+	}
+	t.AddPeers(peers)
 }
 
 func (d *Downloader) log(level log.Lvl, msg string, ctx ...any) {

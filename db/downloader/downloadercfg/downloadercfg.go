@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -95,6 +96,9 @@ type Cfg struct {
 	SeparateWebseedDownloadRateLimit g.Option[rate.Limit]
 	// These are WebSeed URLs conforming to the requirements in anacrolix/torrent.
 	WebSeedUrls []string
+	// Peers added to every torrent, as host:port. For networks that cannot reach the public
+	// trackers and run without webseeds.
+	StaticPeers []net.Addr
 
 	// TODO: Can we get rid of this?
 	ChainName string
@@ -156,6 +160,8 @@ type NewCfgOpts struct {
 	UploadRateLimit          g.Option[rate.Limit]
 	DownloadRateLimit        g.Option[rate.Limit]
 	WebseedDownloadRateLimit g.Option[rate.Limit]
+	// Peers added to every torrent, as host:port.
+	StaticPeers []string
 }
 
 func New(
@@ -300,6 +306,14 @@ func New(
 
 	for value := range opts.WebseedDownloadRateLimit.Iter {
 		cfg.SeparateWebseedDownloadRateLimit.Set(value)
+	}
+
+	for _, peer := range opts.StaticPeers {
+		addr, err := net.ResolveTCPAddr("tcp", peer)
+		if err != nil {
+			return nil, fmt.Errorf("bad torrent static peer %q: %w", peer, err)
+		}
+		cfg.StaticPeers = append(cfg.StaticPeers, addr)
 	}
 
 	return &cfg, nil

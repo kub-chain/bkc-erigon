@@ -294,6 +294,7 @@ func Downloader(cmd *cobra.Command, logger log.Logger) error {
 		downloadercfg.NewCfgOpts{
 			DownloadRateLimit: downloadRate.TorrentRateLimit(),
 			UploadRateLimit:   uploadRate.TorrentRateLimit(),
+			StaticPeers:       common.CliString2Array(staticPeersStr),
 		},
 	)
 	if err != nil {

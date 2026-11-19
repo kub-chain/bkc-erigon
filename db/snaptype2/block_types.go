@@ -49,6 +49,9 @@ func init() {
 	snapcfg.RegisterKnownTypes(networkname.Chiado, ethereumTypes)
 	snapcfg.RegisterKnownTypes(networkname.Hoodi, ethereumTypes)
 	snapcfg.RegisterKnownTypes(networkname.Bloatnet, ethereumTypes)
+
+	// BKC has no beacon chain, so only the block types are known.
+	snapcfg.RegisterKnownTypes(networkname.BkcTestnet, BlockSnapshotTypes)
 }
 
 var Enums = struct {

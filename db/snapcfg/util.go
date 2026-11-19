@@ -51,6 +51,12 @@ type (
 	PreverifiedItem  = preverified.Item
 )
 
+// bkcTestnetHashes is the preverified snapshot list of the BKC testnet. It is
+// produced by `downloader torrent_hashes --chain=bkc-testnet`.
+//
+//go:embed bkc-testnet.toml
+var bkcTestnetHashes []byte
+
 var snapshotGitBranch = dbg.EnvString("SNAPS_GIT_BRANCH", ver.DefaultSnapshotGitBranch)
 
 type preverifiedRegistry struct {
@@ -68,6 +74,8 @@ var registry = &preverifiedRegistry{
 		networkname.Chiado:   snapshothashes.Chiado,
 		networkname.Hoodi:    snapshothashes.Hoodi,
 		networkname.Bloatnet: snapshothashes.Bloatnet,
+
+		networkname.BkcTestnet: bkcTestnetHashes,
 	},
 	data:   make(map[string]Preverified),
 	cached: make(map[string]*Cfg),
@@ -149,6 +157,14 @@ var snapshotHashPtrs = map[string]*[]byte{
 	networkname.Chiado:   &snapshothashes.Chiado,
 	networkname.Hoodi:    &snapshothashes.Hoodi,
 	networkname.Bloatnet: &snapshothashes.Bloatnet,
+
+	networkname.BkcTestnet: &bkcTestnetHashes,
+}
+
+// embeddedOnlyChains lists the chains whose preverified list exists only in the
+// binary. It is not published on the erigon snapshot servers.
+var embeddedOnlyChains = map[string]struct{}{
+	networkname.BkcTestnet: {},
 }
 
 func fromEmbeddedToml(in []byte) Preverified {
@@ -575,6 +591,8 @@ func LoadRemotePreverified(ctx context.Context, chainName string) error {
 		if ptr, ok := snapshotHashPtrs[chainName]; ok {
 			*ptr = bytes.Clone(b)
 		}
+	} else if _, ok := embeddedOnlyChains[chainName]; ok {
+		log.Info("Using embedded snapshot hashes", "chain", chainName)
 	} else {
 		log.Info("Loading remote snapshot hashes", "chain", chainName)
 
