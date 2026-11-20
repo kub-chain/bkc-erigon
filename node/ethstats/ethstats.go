@@ -42,6 +42,7 @@ import (
 	"github.com/erigontech/erigon/db/kv"
 	"github.com/erigontech/erigon/db/rawdb"
 	"github.com/erigontech/erigon/db/services"
+	"github.com/erigontech/erigon/execution/rlp"
 	"github.com/erigontech/erigon/execution/stagedsync/stages"
 	"github.com/erigontech/erigon/execution/types"
 	"github.com/erigontech/erigon/node"
@@ -53,6 +54,11 @@ const (
 	// historyUpdateRange is the number of blocks a node should report upon login or
 	// history request.
 	historyUpdateRange = 50
+
+	// headWaitTimeout bounds how long a block report waits for the announced
+	// head to be committed; headWaitPoll is how often the database is checked.
+	headWaitTimeout = 2 * time.Second
+	headWaitPoll    = 10 * time.Millisecond
 )
 
 var (
@@ -240,7 +246,8 @@ func (s *Service) loop() {
 					if err = s.reportHistory(conn, list); err != nil {
 						log.Warn("Requested history report failed", "err", err)
 					}
-				case <-s.headCh:
+				case headers := <-s.headCh:
+					s.waitForHead(headers)
 					if err = s.reportBlock(conn); err != nil {
 						log.Warn("Block stats report failed", "err", err)
 					}
@@ -510,6 +517,41 @@ func (s uncleStats) MarshalJSON() ([]byte, error) {
 		return json.Marshal(uncles)
 	}
 	return []byte("[]"), nil
+}
+
+// waitForHead blocks until the database head is the newest announced header.
+// Header notifications are sent from inside the stage loop's write transaction,
+// before it commits, so a read transaction opened right away still sees the
+// previous head and the report would lag one block behind.
+func (s *Service) waitForHead(headers [][]byte) {
+	if len(headers) == 0 {
+		return
+	}
+	var header types.Header
+	if err := rlp.DecodeBytes(headers[len(headers)-1], &header); err != nil {
+		return
+	}
+	want := header.Hash()
+	deadline := time.NewTimer(headWaitTimeout)
+	defer deadline.Stop()
+	poll := time.NewTicker(headWaitPoll)
+	defer poll.Stop()
+	for {
+		var head common.Hash
+		if err := s.chaindb.View(context.Background(), func(tx kv.Tx) error {
+			head = rawdb.ReadHeadBlockHash(tx)
+			return nil
+		}); err != nil || head == want {
+			return
+		}
+		select {
+		case <-poll.C:
+		case <-deadline.C:
+			return
+		case <-s.quitCh:
+			return
+		}
+	}
 }
 
 // reportBlock retrieves the current chain head and reports it to the stats server.
