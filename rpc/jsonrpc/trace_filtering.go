@@ -803,7 +803,7 @@ func (api *TraceAPIImpl) callBlock(
 		return nil, nil, err
 	}
 
-	stateReader, err := rpchelper.CreateStateReader(ctx, dbtx, api._blockReader, parentNrOrHash, 0, api.filters, api.stateCache, api._txNumReader)
+	stateReader, err := rpchelper.CreateStateReader(ctx, dbtx, api._blockReader, parentNrOrHash, 1 /* doCall(Block) moves the reader to base+txIndex: base must be before tx 0 */, api.filters, api.stateCache, api._txNumReader)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -922,7 +922,7 @@ func (api *TraceAPIImpl) callTransaction(
 		return nil, err
 	}
 
-	stateReader, err := rpchelper.CreateStateReader(ctx, dbtx, api._blockReader, parentNrOrHash, 0, api.filters, api.stateCache, api._txNumReader)
+	stateReader, err := rpchelper.CreateStateReader(ctx, dbtx, api._blockReader, parentNrOrHash, 1 /* doCall(Block) moves the reader to base+txIndex: base must be before tx 0 */, api.filters, api.stateCache, api._txNumReader)
 	if err != nil {
 		return nil, err
 	}
