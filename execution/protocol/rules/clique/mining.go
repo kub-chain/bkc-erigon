@@ -473,6 +473,18 @@ func (c *Clique) getValidatorsAndContractsView(
 		OfficialNode: contracts[2],
 	}
 
+	// From Zurich the super node is the one getValidators returns. The
+	// contract switches it two blocks before the valid block of a change,
+	// which is the state the header closing the span is built on, so the
+	// snapshot adopts the new super node in the span SlashManager starts to
+	// accept it. superNode() below returns the new one right after the
+	// change: with a valid block two spans ahead that left one span in which
+	// neither super node could seal a backup block.
+	if blockNumber > 0 && c.ChainConfig.IsZurich(blockNumber-1) {
+		sc.SuperNode = contracts[2]
+		return validators, sc, nil
+	}
+
 	if c.ChainConfig.IsBasel(blockNumber) {
 		// Get stakeManagerStorage address, then call superNode() on it.
 		smStorageResult, err := syscall(validatorContract, selStakeMgrStorage)
