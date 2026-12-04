@@ -84,7 +84,7 @@ func TestRecentReceiptsReorgLogs(t *testing.T) {
 
 	r := NewRecentReceipts(16)
 	r.Add(receipt(hashA), nil, nil)
-	r.NotifyLogs(ev, n, n+1, false)
+	r.NotifyLogs(ev, n, n+1)
 	first := recvLogs(t, ch)
 	require.Len(t, first, 1)
 	require.False(t, first[0].Removed)
@@ -93,23 +93,30 @@ func TestRecentReceiptsReorgLogs(t *testing.T) {
 	// reorg: unwind to n-1, then block B executes at the same height
 	r.Unwind(n - 1)
 	r.Add(receipt(hashB), nil, nil)
-	r.NotifyLogs(ev, n, n+1, true)
+	r.NotifyLogs(ev, n, n+1)
 
-	removed := recvLogs(t, ch)
-	require.Len(t, removed, 1)
-	require.True(t, removed[0].Removed)
-	require.Equal(t, hashA, common.Hash(gointerfaces.ConvertH256ToHash(removed[0].BlockHash)))
-
-	added := recvLogs(t, ch)
-	require.Len(t, added, 1)
-	require.False(t, added[0].Removed)
-	require.Equal(t, hashB, common.Hash(gointerfaces.ConvertH256ToHash(added[0].BlockHash)))
+	batch := recvLogs(t, ch)
+	require.Len(t, batch, 2)
+	require.True(t, batch[0].Removed)
+	require.Equal(t, hashA, common.Hash(gointerfaces.ConvertH256ToHash(batch[0].BlockHash)))
+	require.False(t, batch[1].Removed)
+	require.Equal(t, hashB, common.Hash(gointerfaces.ConvertH256ToHash(batch[1].BlockHash)))
 
 	// pending removals are sent once only
-	r.NotifyLogs(ev, n, n+1, false)
+	r.NotifyLogs(ev, n, n+1)
 	again := recvLogs(t, ch)
 	require.Len(t, again, 1)
 	require.False(t, again[0].Removed)
+
+	// a failed cycle restores the cache: no removed logs for a rolled-back unwind
+	restore := r.Snapshot()
+	r.Unwind(n - 1)
+	restore()
+	r.NotifyLogs(ev, n, n+1)
+	afterRestore := recvLogs(t, ch)
+	require.Len(t, afterRestore, 1)
+	require.False(t, afterRestore[0].Removed)
+	require.Equal(t, hashB, common.Hash(gointerfaces.ConvertH256ToHash(afterRestore[0].BlockHash)))
 }
 
 func recvLogs(t *testing.T, ch chan []*remoteproto.SubscribeLogsReply) []*remoteproto.SubscribeLogsReply {
