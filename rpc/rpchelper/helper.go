@@ -166,6 +166,11 @@ func CreateStateReader(ctx context.Context, tx kv.TemporalTx, br services.FullBl
 	return CreateStateReaderFromBlockNumber(ctx, tx, blockNumber, latest, txnIndex, stateCache, txNumReader)
 }
 
+// CreateStateReaderFromBlockNumber returns the state after block blockNumber
+// (txnIndex 0). That is the state before block blockNumber+1's block-begin
+// system txn, so it does not hold what engine.Initialize writes there
+// (hard-fork code and storage, EIP-2935, EIP-4788). txnIndex 1 includes those
+// writes: the state before block blockNumber+1's first transaction.
 func CreateStateReaderFromBlockNumber(ctx context.Context, tx kv.TemporalTx, blockNumber uint64, latest bool, txnIndex int, stateCache kvcache.Cache, txNumsReader rawdbv3.TxNumsReader) (state.StateReader, error) {
 	cacheView, err := stateCache.View(ctx, tx)
 	if err != nil {
@@ -174,7 +179,7 @@ func CreateStateReaderFromBlockNumber(ctx context.Context, tx kv.TemporalTx, blo
 	if latest {
 		return CreateLatestCachedStateReader(cacheView, tx), nil
 	}
-	return CreateHistoryCachedStateReader(ctx, cacheView, tx, blockNumber+1, txnIndex, txNumsReader)
+	return CreateHistoryCachedStateReader(ctx, cacheView, tx, blockNumber+1, txnIndex-1, txNumsReader)
 }
 
 func CreateHistoryStateReader(ctx context.Context, tx kv.TemporalTx, blockNumber uint64, txnIndex int, txNumsReader rawdbv3.TxNumsReader) (state.StateReader, error) {
