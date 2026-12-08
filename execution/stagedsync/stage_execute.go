@@ -482,6 +482,12 @@ func UnwindExecutionStage(u *UnwindState, s *StageState, doms *execctx.SharedDom
 		return fmt.Errorf("%w: %d < %d", ErrTooDeepUnwind, u.UnwindPoint, unwindToLimit)
 	}
 
+	// Retract the logs of the blocks being unwound before their heights are
+	// re-executed and overwritten in RecentReceipts (reorg log notifications).
+	if cfg.notifications != nil && cfg.notifications.RecentReceipts != nil {
+		cfg.notifications.RecentReceipts.Unwind(u.UnwindPoint)
+	}
+
 	var accumulator *shards.Accumulator
 	if cfg.stateStream && s.BlockNumber-u.UnwindPoint < stateStreamLimit {
 		accumulator = cfg.notifications.Accumulator

@@ -17,6 +17,8 @@
 package shards
 
 import (
+	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -270,6 +272,12 @@ type RecentReceipts struct {
 	headers  map[uint64]*types.Header
 	limit    uint64
 	mu       sync.Mutex
+
+	// removedLogs holds the logs of blocks dropped by an unwind (reorg), marked
+	// removed with their own (old) block hash. Unwind fills it before the new
+	// canonical blocks are executed and overwrite the per-height entries;
+	// NotifyLogs sends it first, then clears it.
+	removedLogs []*remoteproto.SubscribeLogsReply
 }
 
 func NewRecentReceipts(limit uint64) *RecentReceipts {
@@ -281,15 +289,38 @@ func NewRecentReceipts(limit uint64) *RecentReceipts {
 	}
 }
 
-// Notify sends log notifications (for logs subscription)
-// [from,to)
-func (r *RecentReceipts) NotifyLogs(n *Events, from, to uint64, isUnwind bool) {
+// Snapshot returns a function that restores the cache to its state at the time of the call.
+// Ported from upstream erigontech/erigon#25344: restore it if the sync cycle that
+// called Unwind fails, so removed logs are not announced for a rolled-back unwind.
+func (r *RecentReceipts) Snapshot() (restore func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	receipts, txs, headers, removedLogs := maps.Clone(r.receipts), maps.Clone(r.txs), maps.Clone(r.headers), slices.Clone(r.removedLogs)
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.receipts, r.txs, r.headers, r.removedLogs = receipts, txs, headers, removedLogs
+	}
+}
+
+// NotifyLogs sends moved-aside logs as removed, then added logs in ascending block order for [from,to).
+//
+// This is the standard eth_subscribe("logs") behaviour on a reorg (geth
+// core/blockchain.go reorg): logs of the dropped blocks with removed=true and
+// their OLD block hash, then logs of the new canonical blocks with
+// removed=false. Before this change every log of an unwind batch was sent with
+// removed=isUnwind: the NEW canonical logs arrived as removed=true and the
+// dropped block's logs were never retracted. Ported from upstream
+// erigontech/erigon#25344.
+func (r *RecentReceipts) NotifyLogs(n *Events, from, to uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	defer func() { r.removedLogs = nil }()
 	if !n.HasLogSubscriptions() {
 		return
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for bn, receipts := range r.receipts {
+	reply := r.removedLogs
+	for _, bn := range slices.Sorted(maps.Keys(r.receipts)) {
 		if bn+r.limit < from { // evict old
 			delete(r.receipts, bn)
 			continue
@@ -297,43 +328,53 @@ func (r *RecentReceipts) NotifyLogs(n *Events, from, to uint64, isUnwind bool) {
 		if bn < from || bn >= to {
 			continue
 		}
-
-		var blockNum uint64
-		reply := make([]*remoteproto.SubscribeLogsReply, 0, len(receipts))
-		for _, receipt := range receipts {
-			if receipt == nil {
-				continue
-			}
-
-			blockNum = receipt.BlockNumber.Uint64()
-			//txIndex++
-			//// bor transactions are at the end of the bodies transactions (added manually but not actually part of the block)
-			//if txIndex == uint64(len(block.Transactions())) {
-			//	txHash = bortypes.ComputeBorTxHash(blockNum, block.Hash())
-			//} else {
-			//	txHash = block.Transactions()[txIndex].Hash()
-			//}
-
-			for _, l := range receipt.Logs {
-				res := &remoteproto.SubscribeLogsReply{
-					Address:          gointerfaces.ConvertAddressToH160(l.Address),
-					BlockHash:        gointerfaces.ConvertHashToH256(receipt.BlockHash),
-					BlockNumber:      blockNum,
-					Data:             l.Data,
-					LogIndex:         uint64(l.Index),
-					Topics:           make([]*typesproto.H256, 0, len(l.Topics)),
-					TransactionHash:  gointerfaces.ConvertHashToH256(receipt.TxHash),
-					TransactionIndex: uint64(l.TxIndex),
-					Removed:          isUnwind,
-				}
-				for _, topic := range l.Topics {
-					res.Topics = append(res.Topics, gointerfaces.ConvertHashToH256(topic))
-				}
-				reply = append(reply, res)
-			}
-		}
-
+		reply = append(reply, logNotifications(r.receipts[bn], false)...)
+	}
+	if len(reply) > 0 {
 		n.OnLogs(reply)
+	}
+}
+
+func logNotifications(receipts types.Receipts, removed bool) []*remoteproto.SubscribeLogsReply {
+	reply := make([]*remoteproto.SubscribeLogsReply, 0, len(receipts))
+	for _, receipt := range receipts {
+		if receipt == nil {
+			continue
+		}
+		blockNum := receipt.BlockNumber.Uint64()
+		for _, l := range receipt.Logs {
+			res := &remoteproto.SubscribeLogsReply{
+				Address:          gointerfaces.ConvertAddressToH160(l.Address),
+				BlockHash:        gointerfaces.ConvertHashToH256(receipt.BlockHash),
+				BlockNumber:      blockNum,
+				Data:             l.Data,
+				LogIndex:         uint64(l.Index),
+				Topics:           make([]*typesproto.H256, 0, len(l.Topics)),
+				TransactionHash:  gointerfaces.ConvertHashToH256(receipt.TxHash),
+				TransactionIndex: uint64(l.TxIndex),
+				Removed:          removed,
+			}
+			for _, topic := range l.Topics {
+				res.Topics = append(res.Topics, gointerfaces.ConvertHashToH256(topic))
+			}
+			reply = append(reply, res)
+		}
+	}
+	return reply
+}
+
+// Unwind moves entries above unwindPoint out of the active cache for the next removed-log notification.
+func (r *RecentReceipts) Unwind(unwindPoint uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, blockNum := range slices.Sorted(maps.Keys(r.receipts)) {
+		if blockNum <= unwindPoint {
+			continue
+		}
+		r.removedLogs = append(r.removedLogs, logNotifications(r.receipts[blockNum], true)...)
+		delete(r.receipts, blockNum)
+		delete(r.txs, blockNum)
+		delete(r.headers, blockNum)
 	}
 }
 
@@ -375,7 +416,7 @@ func (r *RecentReceipts) Add(receipts types.Receipts, txs []types.Transaction, h
 
 // NotifyReceipts sends receipt Proto notifications (for receipts subscription)
 // [from,to)
-func (r *RecentReceipts) NotifyReceipts(n *Events, from, to uint64, isUnwind bool) {
+func (r *RecentReceipts) NotifyReceipts(n *Events, from, to uint64) {
 	if !n.HasReceiptSubscriptions() {
 		return
 	}
@@ -425,7 +466,7 @@ func (r *RecentReceipts) NotifyReceipts(n *Events, from, to uint64, isUnwind boo
 					Topics:           make([]*typesproto.H256, 0, len(l.Topics)),
 					TransactionHash:  gointerfaces.ConvertHashToH256(receipt.TxHash),
 					TransactionIndex: uint64(l.TxIndex),
-					Removed:          isUnwind,
+					Removed:          false, // canonical receipts only; dropped blocks are retracted via NotifyLogs
 				}
 				for _, topic := range l.Topics {
 					protoLog.Topics = append(protoLog.Topics, gointerfaces.ConvertHashToH256(topic))
@@ -487,6 +528,12 @@ func (r *RecentReceipts) NotifyReceipts(n *Events, from, to uint64, isUnwind boo
 func (r *RecentReceipts) CopyAndReset(target *RecentReceipts) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if len(r.removedLogs) > 0 {
+		target.mu.Lock()
+		target.removedLogs = append(target.removedLogs, r.removedLogs...)
+		target.mu.Unlock()
+		r.removedLogs = nil
+	}
 	for blockNum, receipts := range r.receipts {
 		txs := r.txs[blockNum]
 		header := r.headers[blockNum]

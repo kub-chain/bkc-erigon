@@ -275,8 +275,17 @@ func stageLoopIteration(ctx context.Context, sd *execctx.SharedDomains, tx kv.Te
 	if err = hook.BeforeRun(tx, isSynced); err != nil {
 		return false, err
 	}
+	// UnwindExecutionStage moves dropped blocks' receipts into RecentReceipts'
+	// removed logs; if this cycle fails the tx rolls back, so restore the cache.
+	var restoreRecentReceipts func()
+	if hook != nil && hook.notifications != nil && hook.notifications.RecentReceipts != nil {
+		restoreRecentReceipts = hook.notifications.RecentReceipts.Snapshot()
+	}
 	hasMore, err = sync.Run(sd, tx, initialCycle, firstCycle)
 	if err != nil {
+		if restoreRecentReceipts != nil {
+			restoreRecentReceipts()
+		}
 		return false, err
 	}
 	logCtx := sync.PrintTimings()
@@ -448,10 +457,8 @@ func (h *Hook) sendNotifications(tx kv.Tx, finishStageBeforeSync, finishStageAft
 		unwindTo := h.sync.PrevUnwindPoint()
 
 		var notifyFrom uint64
-		var isUnwind bool
 		if unwindTo != nil && *unwindTo != 0 && (*unwindTo) < finishStageBeforeSync {
 			notifyFrom = *unwindTo
-			isUnwind = true
 		} else {
 			heightSpan := min(finishStageAfterSync-finishStageBeforeSync, 1024)
 			notifyFrom = finishStageAfterSync - heightSpan
@@ -462,8 +469,8 @@ func (h *Hook) sendNotifications(tx kv.Tx, finishStageBeforeSync, finishStageAft
 		if err = stagedsync.NotifyNewHeaders(h.ctx, notifyFrom, notifyTo, h.notifications.Events, tx, h.logger); err != nil {
 			return nil
 		}
-		h.notifications.RecentReceipts.NotifyReceipts(h.notifications.Events, notifyFrom, notifyTo, isUnwind)
-		h.notifications.RecentReceipts.NotifyLogs(h.notifications.Events, notifyFrom, notifyTo, isUnwind)
+		h.notifications.RecentReceipts.NotifyReceipts(h.notifications.Events, notifyFrom, notifyTo)
+		h.notifications.RecentReceipts.NotifyLogs(h.notifications.Events, notifyFrom, notifyTo)
 	}
 
 	currentHeader := rawdb.ReadCurrentHeader(tx)
