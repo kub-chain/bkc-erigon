@@ -171,6 +171,52 @@ func TestSpanExtraBytesBasel(t *testing.T) {
 	require.Equal(t, want, got, "from Basel the last slot is the super node")
 }
 
+// Between a super-node change and its valid block getValidators still names
+// the old super node and superNode() the new one. Before Zurich the header
+// carries what superNode() returns, as geth 2.4.0 does; from Zurich it carries
+// the super node of getValidators.
+func TestSpanExtraBytesSuperNodeFromZurich(t *testing.T) {
+	t.Parallel()
+	cfg := spanTestConfig()
+	basel, zurich := uint64(100), uint64(1000)
+	oldNode, newNode := common.HexToAddress("0x01d"), common.HexToAddress("0x9e3")
+	storage := common.HexToAddress("0xf370faf4779d1cd367f77d0819579a127b4d3181")
+	cfg.BaselBlock = &chain.BaselConfig{Block: &basel, SuperNode: oldNode}
+	cfg.ZurichBlock = &chain.ZurichConfig{Block: &zurich}
+	c := newTestClique(t, cfg)
+	vals := []*Validator{{Address: common.HexToAddress("0x01"), VotingPower: big.NewInt(1)}}
+	var calls int
+	syscall := func(contract accounts.Address, data []byte) ([]byte, error) {
+		calls++
+		switch {
+		case bytes.Equal(data[:4], selGetValidators):
+			return encodeGetValidators(vals, [3]common.Address{vsStakeManager, vsSlashManager, oldNode}), nil
+		case bytes.Equal(data[:4], selStakeMgrStorage):
+			return abiPadAddress(storage), nil
+		case bytes.Equal(data[:4], selSuperNode):
+			require.Equal(t, storage, contract.Value())
+			return abiPadAddress(newNode), nil
+		}
+		return nil, errors.New("unexpected call")
+	}
+	for _, tt := range []struct {
+		header uint64 // number of the header the span bytes are written to
+		want   common.Address
+		calls  int
+	}{
+		{999, newNode, 3},  // last span boundary before Zurich
+		{1000, oldNode, 1}, // Zurich block
+		{1049, oldNode, 1}, // span boundary after Zurich
+	} {
+		calls = 0
+		got, err := c.spanExtraBytes(syscall, tt.header)
+		require.NoError(t, err)
+		want := append(append(append(vals[0].HeaderBytes(), vsStakeManager.Bytes()...), vsSlashManager.Bytes()...), tt.want.Bytes()...)
+		require.Equal(t, want, got, tt.header)
+		require.Equal(t, tt.calls, calls, tt.header)
+	}
+}
+
 // systemTxFixture seals headers and signs transactions for verifySystemTxs.
 type systemTxFixture struct {
 	t      *testing.T
